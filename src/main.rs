@@ -5,10 +5,12 @@ mod skan;
 mod stan;
 mod strona;
 
-use std::path::Path;
-use std::process::ExitCode;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 
 const POMOC: &str = "\
+geo-mapa                                       okno wyboru folderu, dalej jak niżej
 geo-mapa <folder>                              najprościej: folder ze zdjęciami albo gotowa mapa;
                                                zrobi mapę w ~/Geo-mapa/<nazwa> i otworzy ją w przeglądarce
 
@@ -26,6 +28,9 @@ fn otworz(folder: &Path) -> Result<(), String> {
     if folder.join("stan.json").is_file() {
         return serwer::edytuj(folder, PORT, true);
     }
+    if !folder.is_dir() {
+        return Err(format!("nie ma folderu {} – podaj pełną ścieżkę albo uruchom sam program i wybierz folder w oknie", folder.display()));
+    }
     let zdjecia = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
     let nazwa = zdjecia.file_name().ok_or("wskaż folder ze zdjęciami")?;
     let dom = std::env::home_dir().ok_or("nie znam folderu domowego")?;
@@ -33,6 +38,26 @@ fn otworz(folder: &Path) -> Result<(), String> {
     skan::skanuj(&zdjecia, &mapa)?;
     println!("Strona na serwer: {}", mapa.join("strona").display());
     serwer::edytuj(&mapa, PORT, true)
+}
+
+/// Systemowe okno wyboru folderu. `None`: anulowane albo brak programu, który je pokaże.
+fn wybierz_folder() -> Option<PathBuf> {
+    const TYTUL: &str = "Wybierz folder ze zdjęciami (podfoldery to kategorie)";
+    let dom = std::env::home_dir().unwrap_or_default();
+    let mac = format!("POSIX path of (choose folder with prompt \"{TYTUL}\")");
+    let okna: Vec<(&str, Vec<&OsStr>)> = if cfg!(target_os = "macos") {
+        vec![("osascript", vec!["-e".as_ref(), mac.as_ref()])]
+    } else {
+        vec![
+            ("kdialog", vec!["--title".as_ref(), TYTUL.as_ref(), "--getexistingdirectory".as_ref(), dom.as_ref()]),
+            ("zenity", vec!["--file-selection".as_ref(), "--directory".as_ref(), "--title".as_ref(), TYTUL.as_ref()]),
+        ]
+    };
+    // Następny program tylko wtedy, gdy poprzedniego nie ma; anulowanie kończy wybór.
+    let wynik = okna.iter().find_map(|(program, args)| Command::new(program).args(args).stderr(Stdio::null()).output().ok())?;
+    let folder = String::from_utf8(wynik.stdout).ok()?;
+    let folder = folder.trim_end_matches(['\r', '\n']);
+    (wynik.status.success() && !folder.is_empty()).then(|| folder.into())
 }
 
 fn main() -> ExitCode {
@@ -47,6 +72,13 @@ fn main() -> ExitCode {
             Err(_) => Err(format!("Zły numer portu: {port}")),
         },
         [folder] if !folder.starts_with('-') && !["skanuj", "edytuj", "buduj"].contains(&folder) => otworz(Path::new(folder)),
+        [] => match wybierz_folder() {
+            Some(folder) => otworz(&folder),
+            None => {
+                eprintln!("Nie wybrano folderu.\n\n{POMOC}");
+                return ExitCode::from(2);
+            }
+        },
         _ => {
             eprintln!("{POMOC}");
             return ExitCode::from(2);

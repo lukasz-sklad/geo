@@ -4,6 +4,7 @@ Mapa Google ze zdjęć w folderach. Folder to kategoria, folder w nim to podkate
 
 ```sh
 cargo build --release
+target/release/geo-mapa                                      # okno wyboru folderu
 target/release/geo-mapa <folder-zdjęć>                       # wszystko naraz: mapa w ~/Geo-mapa/<nazwa> i edytor
 
 # albo krok po kroku
