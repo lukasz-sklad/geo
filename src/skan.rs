@@ -58,7 +58,9 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         fs::create_dir_all(mapa.join("obrazy").join(w)).map_err(|e| e.to_string())?;
     }
 
-    let znane: HashMap<&str, &Zdjecie> = s.zdjecia.iter().map(|z| (z.sciezka.as_str(), z)).collect();
+    // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
+    let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
+    let znane: HashMap<&str, &Zdjecie> = s.zdjecia.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
     let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
 
     let mut nowe = 0;
@@ -69,7 +71,16 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         match w {
             Err(e) => {
                 bledy += 1;
-                eprintln!("Pominięte {}: {e}", plik.display());
+                // Uszkodzona kopia nie usuwa z mapy zdjęcia, które już na niej było.
+                let stare = sciezka_wzgledna(&zrodlo, &plik).ok().and_then(|p| znane.get(p.as_str()).copied());
+                match stare.filter(|z| gotowe(mapa, &z.id) && !widziane.contains_key(&z.id)) {
+                    Some(z) => {
+                        eprintln!("Błąd {}: {e} – zostaje poprzednia wersja", plik.display());
+                        widziane.insert(z.id.clone(), z.sciezka.clone());
+                        lista.push(z.clone());
+                    }
+                    None => eprintln!("Pominięte {}: {e}", plik.display()),
+                }
             }
             Ok((z, nowe_zdjecie)) => {
                 if let Some(pierwsze) = widziane.insert(z.id.clone(), z.sciezka.clone()) {
@@ -81,6 +92,9 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
                 lista.push(z);
             }
         }
+    }
+    if lista.is_empty() && bledy > 0 {
+        return Err(format!("nie udało się odczytać żadnego zdjęcia (błędy: {bledy}) – mapa bez zmian"));
     }
     let ubylo = s.zdjecia.iter().filter(|z| !widziane.contains_key(&z.id)).count();
     // Stan jeszcze raz z dysku: w trakcie przetwarzania edytor mógł zapisać nowe pozycje.
@@ -134,19 +148,29 @@ fn kategorie(sciezka: &str) -> (String, String) {
     }
 }
 
+fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
+    let p = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
+    Ok(p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
+    mapa.join("obrazy").join(wersja).join(format!("{id}.jpg"))
+}
+
+fn gotowe(mapa: &Path, id: &str) -> bool {
+    WERSJE.iter().all(|(w, ..)| obraz(mapa, id, w).exists())
+}
+
 fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdjecie>) -> Wynik {
-    let wzgledna = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
-    let sciezka = wzgledna.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/");
+    let sciezka = sciezka_wzgledna(zrodlo, plik)?;
     let meta = fs::metadata(plik).map_err(|e| e.to_string())?;
     let zmieniony = meta.modified().ok().and_then(|t| match t.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_nanos()).ok(),
         Err(e) => i64::try_from(e.duration().as_nanos()).ok().map(|n| -n),
     });
-    let obraz = |id: &str, w: &str| mapa.join("obrazy").join(w).join(format!("{id}.jpg"));
-    let gotowe = |id: &str| WERSJE.iter().all(|(w, ..)| obraz(id, w).exists());
 
     if let Some(z) = znane.get(sciezka.as_str()) {
-        if z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(&z.id) {
+        if z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(mapa, &z.id) {
             return Ok(((*z).clone(), false));
         }
     }
@@ -154,10 +178,10 @@ fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdj
     let bajty = fs::read(plik).map_err(|e| e.to_string())?;
     let id: String = Sha256::digest(&bajty).iter().take(10).map(|b| format!("{b:02x}")).collect();
     let nowe = !znane.values().any(|z| z.id == id);
-    if !gotowe(&id) {
+    if !gotowe(mapa, &id) {
         let (img, icc) = dekoduj(&bajty)?;
         for (w, bok, jakosc) in WERSJE {
-            zapisz_jpeg(&img, icc.clone(), bok, jakosc, &obraz(&id, w))?;
+            zapisz_jpeg(&img, icc.clone(), bok, jakosc, &obraz(mapa, &id, w))?;
         }
     }
     let (gps, czas) = exif_dane(&bajty);
@@ -263,7 +287,26 @@ mod tests {
         assert!(skanuj(&a, &a.join("mapa")).is_err());
         assert_eq!(stan::wczytaj(&mapa).unwrap().zdjecia.len(), 2);
 
+        // Uszkodzona kopia nie zdejmuje zdjęcia z mapy.
+        let dobre = fs::read(a.join("Ławki/1.jpg")).unwrap();
+        fs::write(a.join("Ławki/1.jpg"), "uszkodzone").unwrap();
+        skanuj(&a, &mapa).unwrap();
+        assert_eq!((stan::wczytaj(&mapa).unwrap().zdjecia.len(), ile()), (2, 1));
+        fs::write(a.join("Ławki/1.jpg"), dobre).unwrap();
+
+        // Ta sama nazwa, rozmiar i czas w innym folderze to nadal inne zdjęcie.
+        let czas = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        for f in [a.join("Ławki/1.jpg"), b.join("Ławki/1.jpg")] {
+            let plik = fs::File::options().write(true).open(f).unwrap();
+            plik.set_len(2000).unwrap(); // zera za końcem JPEG nie przeszkadzają
+            plik.set_modified(czas).unwrap();
+        }
+        let rozmiar = |f: &Path| fs::metadata(f.join("Ławki/1.jpg")).unwrap().len();
+        assert_eq!(rozmiar(&a), rozmiar(&b));
+        skanuj(&a, &mapa).unwrap();
+        let z_a = stan::wczytaj(&mapa).unwrap().zdjecia[0].id.clone();
         super::skanuj(&b, &mapa, Zgody { nowe_zrodlo: true, ..Default::default() }).unwrap();
+        assert!(stan::wczytaj(&mapa).unwrap().zdjecia.iter().all(|z| z.id != z_a));
         fs::remove_dir_all(b.join("Ławki")).unwrap();
         assert!(skanuj(&b, &mapa).is_err());
         super::skanuj(&b, &mapa, Zgody { wyczysc: true, ..Default::default() }).unwrap();

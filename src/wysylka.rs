@@ -20,9 +20,10 @@ pub fn wyslij(mapa: &Path) -> Result<(), String> {
     }
     let ile = s.zdjecia.iter().filter(|z| s.pozycja(z).is_some()).count();
     if ile == 0 {
-        return Err("żadne zdjęcie nie ma jeszcze pozycji, strona byłaby pusta".into());
+        print!("Na mapie nie ma żadnego zdjęcia. Wysłanie usunie zdjęcia z https://{projekt}.web.app. Wysłać pustą stronę? [t/N] ");
+    } else {
+        print!("Zdjęć: {ile}. Każdy zobaczy je pod https://{projekt}.web.app. Wysłać? [t/N] ");
     }
-    print!("Zdjęć: {ile}. Każdy zobaczy je pod https://{projekt}.web.app. Wysłać? [t/N] ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut odp = String::new();
     std::io::stdin().lock().read_line(&mut odp).map_err(|e| e.to_string())?;
