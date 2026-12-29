@@ -2,6 +2,7 @@
 name = "geo-mapa"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
 description = "Mapa Google ze zdjęć w folderach: foldery to kategorie, podfoldery to podkategorie"
 publish = false
 

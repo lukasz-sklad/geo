@@ -35,7 +35,12 @@ pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> 
             (500, "text/plain; charset=utf-8", e.into_bytes())
         });
         let mut odp = Response::from_data(tresc).with_status_code(kod);
-        for (n, w) in [("Content-Type", typ), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")] {
+        for (n, w) in [
+            ("Content-Type", typ),
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+        ] {
             odp.add_header(Header::from_bytes(n, w).expect("stały nagłówek"));
         }
         let _ = r.respond(odp);
@@ -53,6 +58,11 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
     let swoje = [format!("localhost:{port}"), format!("127.0.0.1:{port}")];
     if !naglowek(r, "Host").is_some_and(|h| swoje.iter().any(|s| s == h)) {
         return tekst(403, "Zły adres");
+    }
+    // `Host` nie wystarczy: obca strona może dołączyć dane.js jako <script>. Zwykłe wejście z linku jest dozwolone.
+    let obca = naglowek(r, "Sec-Fetch-Site").is_some_and(|s| s != "same-origin" && s != "none");
+    if obca && naglowek(r, "Sec-Fetch-Mode") != Some("navigate") {
+        return tekst(403, "Obca strona");
     }
     let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
     match (r.method(), sciezka.as_str()) {
@@ -72,11 +82,16 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
                 _ => return tekst(400, "Złe współrzędne"),
             };
             // Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
+            let _blokada = stan::zablokuj(mapa)?;
             let mut s = stan::wczytaj(mapa)?;
+            if !z.ids.iter().all(|id| s.zdjecia.iter().any(|x| &x.id == id)) {
+                return tekst(409, "Zdjęcia zmieniły się od otwarcia edytora");
+            }
             s.ustaw(&z.ids, punkt);
             stan::zapisz(mapa, &s)?;
-            strona::buduj(mapa, &s)?;
-            tekst(200, "ok")
+            // Pozycja jest już zapisana, więc błąd strony zgłaszamy osobno.
+            let blad = strona::buduj(mapa, &s).err();
+            Ok((200, "application/json", serde_json::json!({ "bladStrony": blad }).to_string().into_bytes()))
         }
         (Method::Get, "/dane.js") => {
             let js = strona::dane_js(&stan::wczytaj(mapa)?, &stan::ustawienia(mapa)?, true);

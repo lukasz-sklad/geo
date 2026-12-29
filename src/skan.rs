@@ -18,19 +18,41 @@ pub const WERSJE: [(&str, u32, u8); 2] = [("miniatury", 320, 78), ("zdjecia", 16
 /// Zdjęcie i czy jest nowe na mapie.
 type Wynik = Result<(Zdjecie, bool), String>;
 
-pub fn skanuj(zdjecia: &Path, mapa: &Path) -> Result<(), String> {
+/// Zgody, których skan nie zakłada sam.
+#[derive(Default, Clone, Copy)]
+pub struct Zgody {
+    /// Mapa ma przejść na inny folder zdjęć.
+    pub nowe_zrodlo: bool,
+    /// Pusty folder ma wyczyścić mapę (bez tego mógłby to być np. niepodłączony dysk).
+    pub wyczysc: bool,
+}
+
+pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     let zrodlo = zdjecia.canonicalize().map_err(|e| format!("{}: {e}", zdjecia.display()))?;
     fs::create_dir_all(mapa).map_err(|e| format!("{}: {e}", mapa.display()))?;
-    if mapa.canonicalize().map_err(|e| e.to_string())?.starts_with(&zrodlo) {
-        return Err("folder mapy nie może leżeć w folderze zdjęć".into());
+    // W drugą stronę też: porządkowanie strony usunęłoby oryginały leżące w folderze mapy.
+    let cel = mapa.canonicalize().map_err(|e| format!("{}: {e}", mapa.display()))?;
+    if cel.starts_with(&zrodlo) || zrodlo.starts_with(&cel) {
+        return Err("folder zdjęć i folder mapy nie mogą leżeć jeden w drugim".into());
     }
-    let mut s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+    let s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+
+    if let Some(stare) = s.zrodlo.as_ref().filter(|z| **z != zrodlo && !zgody.nowe_zrodlo) {
+        return Err(format!(
+            "mapa {} powstała z folderu {}. Podaj inny folder mapy, a jeśli zdjęcia zostały przeniesione, dodaj --nowe-zrodlo",
+            mapa.display(),
+            stare.display()
+        ));
+    }
 
     let mut pliki = Vec::new();
     zbierz(&zrodlo, &mut pliki)?;
     pliki.sort();
-    if pliki.is_empty() {
-        return Err(format!("brak zdjęć JPG, PNG ani WebP w {} – mapa bez zmian", zrodlo.display()));
+    if pliki.is_empty() && !zgody.wyczysc {
+        return Err(format!(
+            "brak zdjęć JPG, PNG ani WebP w {} – mapa bez zmian. Żeby ją wyczyścić, użyj skanuj z --wyczysc",
+            zrodlo.display()
+        ));
     }
     for (w, ..) in WERSJE {
         fs::create_dir_all(mapa.join("obrazy").join(w)).map_err(|e| e.to_string())?;
@@ -60,13 +82,13 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path) -> Result<(), String> {
             }
         }
     }
-    // Dwa foldery o tej samej nazwie nie mogą po cichu zastąpić sobie mapy.
-    let wspolne = s.zdjecia.iter().any(|z| lista.iter().any(|n| n.id == z.id || n.sciezka == z.sciezka));
-    if !s.zdjecia.is_empty() && !wspolne {
-        return Err(format!("mapa {} powstała z innych zdjęć – podaj inny folder mapy", mapa.display()));
-    }
     let ubylo = s.zdjecia.iter().filter(|z| !widziane.contains_key(&z.id)).count();
+    // Stan jeszcze raz z dysku: w trakcie przetwarzania edytor mógł zapisać nowe pozycje.
+    let _blokada = stan::zablokuj(mapa)?;
+    let mut s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+    s.zrodlo = Some(zrodlo);
     s.zdjecia = lista;
+    s.odswiez_reczne();
     s.nadaj_kolory();
     stan::zapisz(mapa, &s)?;
     strona::buduj(mapa, &s)?;
@@ -116,12 +138,15 @@ fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdj
     let wzgledna = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
     let sciezka = wzgledna.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/");
     let meta = fs::metadata(plik).map_err(|e| e.to_string())?;
-    let zmieniony = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    let zmieniony = meta.modified().ok().and_then(|t| match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_nanos()).ok(),
+        Err(e) => i64::try_from(e.duration().as_nanos()).ok().map(|n| -n),
+    });
     let obraz = |id: &str, w: &str| mapa.join("obrazy").join(w).join(format!("{id}.jpg"));
     let gotowe = |id: &str| WERSJE.iter().all(|(w, ..)| obraz(id, w).exists());
 
     if let Some(z) = znane.get(sciezka.as_str()) {
-        if z.rozmiar == meta.len() && z.zmieniony == zmieniony && gotowe(&z.id) {
+        if z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(&z.id) {
             return Ok(((*z).clone(), false));
         }
     }
@@ -189,10 +214,14 @@ fn exif_dane(bajty: &[u8]) -> (Option<Punkt>, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{exif_dane, kategorie, skanuj};
+    use super::{exif_dane, kategorie, Zgody};
     use crate::stan;
     use std::fs;
     use std::path::Path;
+
+    fn skanuj(zdjecia: &Path, mapa: &Path) -> Result<(), String> {
+        super::skanuj(zdjecia, mapa, Zgody::default())
+    }
 
     fn obrazek(p: &Path, kolor: u8) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -223,10 +252,22 @@ mod tests {
         let gotowe = fs::read(mapa.join(format!("strona/zdjecia/{id}.jpg"))).unwrap();
         assert_eq!(exif_dane(&gotowe), (None, None));
 
-        obrazek(&b.join("Inne/9.jpg"), 90);
+        // Inny folder z plikiem o tej samej nazwie nie zastępuje mapy bez zgody.
+        obrazek(&b.join("Ławki/1.jpg"), 90);
         assert!(skanuj(&b, &mapa).is_err());
+        // Źródło w folderze mapy: oryginał musi przetrwać.
+        let oryginal = mapa.join("strona/zdjecia/wakacje.jpg");
+        obrazek(&oryginal, 5);
+        assert!(skanuj(&mapa.join("strona/zdjecia"), &mapa).is_err());
+        assert!(oryginal.exists());
         assert!(skanuj(&a, &a.join("mapa")).is_err());
         assert_eq!(stan::wczytaj(&mapa).unwrap().zdjecia.len(), 2);
+
+        super::skanuj(&b, &mapa, Zgody { nowe_zrodlo: true, ..Default::default() }).unwrap();
+        fs::remove_dir_all(b.join("Ławki")).unwrap();
+        assert!(skanuj(&b, &mapa).is_err());
+        super::skanuj(&b, &mapa, Zgody { wyczysc: true, ..Default::default() }).unwrap();
+        assert_eq!(ile(), 0);
         fs::remove_dir_all(&t).unwrap();
     }
 

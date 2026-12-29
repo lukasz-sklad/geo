@@ -232,14 +232,24 @@ async function zapisz(zdjecia, punkt) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: zdjecia.map((z) => z.id), ...punkt }),
     });
+    if (o.status === 409) {
+      komunikat("Zdjęcia zmieniły się od otwarcia edytora. Odświeżam…");
+      setTimeout(() => location.reload(), 1500);
+      return;
+    }
     if (!o.ok) throw new Error(await o.text());
+    const { bladStrony } = await o.json();
     if (punkt) {
-      for (const z of zdjecia) Object.assign(z, punkt, { reczna: true });
+      for (const z of zdjecia) {
+        Object.assign(z, punkt, { reczna: true });
+        wybrane.delete(z.id);
+      }
       komunikat("");
-    } else {
+    } else if (!bladStrony) {
       location.reload(); // po cofnięciu może wrócić GPS ze zdjęcia, zna go tylko serwer
       return;
     }
+    if (bladStrony) komunikat(`Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`);
   } catch (e) {
     komunikat(`Nie zapisano pozycji: ${e.message}`);
   }
@@ -261,7 +271,6 @@ window.startMapy = () => {
   mapa.addListener("click", (e) => {
     if (!wybrane.size) return;
     const z = D.zdjecia.filter((x) => wybrane.has(x.id));
-    wybrane.clear();
     zapisz(z, { lat: e.latLng.lat(), lng: e.latLng.lng() });
   });
   rysujPinezki();

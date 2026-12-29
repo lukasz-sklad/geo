@@ -3,7 +3,8 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Punkt {
@@ -30,7 +31,8 @@ pub struct Zdjecie {
     pub czas: Option<String>,
     pub gps: Option<Punkt>,
     pub rozmiar: u64,
-    pub zmieniony: u64,
+    /// Nanosekundy od 1970 (wcześniej: ujemne). `None`: system nie podał czasu, plik zawsze czytamy od nowa.
+    pub zmieniony: Option<i64>,
 }
 
 impl Zdjecie {
@@ -53,6 +55,9 @@ pub struct Reczna {
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Stan {
+    /// Pełna ścieżka folderu zdjęć, z którego powstała mapa. Nie trafia na stronę.
+    #[serde(default)]
+    pub zrodlo: Option<PathBuf>,
     pub zdjecia: Vec<Zdjecie>,
     pub reczne: Vec<Reczna>,
     /// Kolor grupy `kategoria/podkategoria`; raz nadany nie zmienia się po dołożeniu folderów.
@@ -77,6 +82,20 @@ impl Stan {
             self.reczne.retain(|r| r.id != z.id && !pasuje_po_eksporcie(r, &z));
             if let Some(punkt) = punkt {
                 self.reczne.push(Reczna { id: z.id, sciezka: z.sciezka, czas: z.czas, punkt });
+            }
+        }
+    }
+
+    /// Po skanie ręczne pozycje dostają bieżące `id` i ścieżkę, żeby przetrwały kolejne przeniesienie albo eksport.
+    pub fn odswiez_reczne(&mut self) {
+        for z in &self.zdjecia {
+            let r = match self.reczne.iter().position(|r| r.id == z.id) {
+                Some(i) => Some(i),
+                None => self.reczne.iter().position(|r| pasuje_po_eksporcie(r, z) && !self.zdjecia.iter().any(|x| x.id == r.id)),
+            };
+            if let Some(i) = r {
+                self.reczne[i].id = z.id.clone();
+                self.reczne[i].sciezka = z.sciezka.clone();
             }
         }
     }
@@ -113,8 +132,21 @@ fn czytaj<T: DeserializeOwned>(p: &Path) -> Result<T, String> {
 
 /// Zapis przez plik tymczasowy, żeby przerwanie nie zniszczyło ręcznie ustawionych pozycji.
 pub fn zapisz_plik(p: &Path, tresc: &[u8]) -> Result<(), String> {
-    let tmp = p.with_extension("tmp");
-    fs::write(&tmp, tresc).and_then(|_| fs::rename(&tmp, p)).map_err(|e| format!("{}: {e}", p.display()))
+    // Osobny plik dla każdego zapisu: dwie kopie zdjęcia mogą równocześnie zapisywać ten sam wariant.
+    static NUMER: AtomicU64 = AtomicU64::new(0);
+    let tmp = p.with_extension(format!("{}-{}.tmp", std::process::id(), NUMER.fetch_add(1, Ordering::Relaxed)));
+    fs::write(&tmp, tresc).and_then(|_| fs::rename(&tmp, p)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", p.display())
+    })
+}
+
+/// Blokada mapy między procesami (skan i edytor) na czas odczytu, zmiany i zapisu. Zwalnia ją zamknięcie pliku.
+pub fn zablokuj(mapa: &Path) -> Result<fs::File, String> {
+    let p = mapa.join("blokada");
+    let f = fs::File::create(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    f.lock().map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(f)
 }
 
 pub fn wczytaj(mapa: &Path) -> Result<Stan, String> {
@@ -147,7 +179,7 @@ mod tests {
             czas: Some(czas.into()),
             gps: Punkt::poprawny(50.0, 19.0),
             rozmiar: 1,
-            zmieniony: 1,
+            zmieniony: Some(1),
         }
     }
 
@@ -162,6 +194,19 @@ mod tests {
         assert_eq!(s.pozycja(&z("3", "A/a.jpg", "t2")), Punkt::poprawny(50.0, 19.0));
         s.ustaw(&["1".into()], None);
         assert_eq!(s.pozycja(&z("1", "A/a.jpg", "t1")), Punkt::poprawny(50.0, 19.0));
+    }
+
+    #[test]
+    fn reczna_pozycja_po_eksporcie_a_potem_przeniesieniu() {
+        let p = Punkt::poprawny(52.0, 21.0);
+        let mut s = Stan { zdjecia: vec![z("1", "A/a.jpg", "t")], ..Default::default() };
+        s.ustaw(&["1".into()], p);
+        for (id, sciezka) in [("2", "A/a.jpg"), ("2", "B/a.jpg"), ("3", "B/a.jpg")] {
+            s.zdjecia = vec![z(id, sciezka, "t")];
+            s.odswiez_reczne();
+            assert_eq!(s.pozycja(&s.zdjecia[0]), p, "{id} {sciezka}");
+        }
+        assert_eq!(s.reczne.len(), 1);
     }
 
     #[test]

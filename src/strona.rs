@@ -7,11 +7,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-pub const PLIKI: [(&str, &str, &str); 4] = [
+pub const PLIKI: [(&str, &str, &str); 5] = [
     ("index.html", "text/html; charset=utf-8", include_str!("../strona/index.html")),
     ("mapa.css", "text/css; charset=utf-8", include_str!("../strona/mapa.css")),
     ("mapa.js", "text/javascript; charset=utf-8", include_str!("../strona/mapa.js")),
     ("markerclusterer.js", "text/javascript; charset=utf-8", include_str!("../strona/markerclusterer.js")),
+    ("markerclusterer.LICENSE", "text/plain; charset=utf-8", include_str!("../strona/markerclusterer.LICENSE")),
 ];
 
 /// Dane jako skrypt, a nie JSON, żeby stronę dało się otworzyć także z dysku.

@@ -34,7 +34,8 @@ Program nie ma płatnego podpisu Apple, więc za pierwszym razem macOS go zablok
 ## Nowe zdjęcia
 
 Dołóż foldery do folderu zdjęć i uruchom `skanuj` z tym samym folderem mapy. Przetwarzane są tylko nowe i zmienione
-pliki. Zdjęcia usunięte z folderu znikają ze strony. Ręczne pozycje i kolory zostają, także po przeniesieniu pliku
+pliki. Zdjęcia usunięte z folderu znikają ze strony (pusty folder wymaga `skanuj … --wyczysc`).
+Po przeniesieniu całego folderu zdjęć dodaj `--nowe-zrodlo`. Ręczne pozycje i kolory zostają, także po przeniesieniu pliku
 i po ponownym eksporcie z Lightrooma pod tą samą nazwą.
 
 ## Klucz Google

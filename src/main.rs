@@ -5,6 +5,7 @@ mod skan;
 mod stan;
 mod strona;
 
+use skan::Zgody;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -17,6 +18,10 @@ geo-mapa <folder>                              najprościej: folder ze zdjęciam
 geo-mapa skanuj <folder-zdjęć> <folder-mapy>   nowe i zmienione zdjęcia trafiają na mapę
 geo-mapa edytuj <folder-mapy> [port]           ustawianie pozycji w przeglądarce (domyślnie port 47400)
 geo-mapa buduj  <folder-mapy>                  strona od nowa, np. po zmianie ustawienia.json
+
+Do skanuj można dodać na końcu:
+  --nowe-zrodlo   folder zdjęć został przeniesiony, mapa ma zostać ta sama
+  --wyczysc       folder zdjęć jest pusty i mapa też ma być pusta
 
 Folder zdjęć: każdy podfolder to kategoria, foldery w nim to podkategorie.
 Na serwer wysyłasz tylko <folder-mapy>/strona.";
@@ -34,10 +39,32 @@ fn otworz(folder: &Path) -> Result<(), String> {
     let zdjecia = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
     let nazwa = zdjecia.file_name().ok_or("wskaż folder ze zdjęciami")?;
     let dom = std::env::home_dir().ok_or("nie znam folderu domowego")?;
-    let mapa = dom.join("Geo-mapa").join(nazwa);
-    skan::skanuj(&zdjecia, &mapa)?;
+    let mapa = wolna_mapa(&dom.join("Geo-mapa"), &nazwa.to_string_lossy(), &zdjecia)?;
+    skan::skanuj(&zdjecia, &mapa, Zgody::default())?;
     println!("Strona na serwer: {}", mapa.join("strona").display());
     serwer::edytuj(&mapa, PORT, true)
+}
+
+/// Dwa foldery zdjęć o tej samej nazwie dostają osobne mapy: `Wakacje`, `Wakacje-2`…
+fn wolna_mapa(mapy: &Path, nazwa: &str, zdjecia: &Path) -> Result<PathBuf, String> {
+    let mut n = 1;
+    loop {
+        let mapa = mapy.join(if n == 1 { nazwa.to_string() } else { format!("{nazwa}-{n}") });
+        if !mapa.join("stan.json").exists() {
+            return Ok(mapa);
+        }
+        match stan::wczytaj(&mapa)?.zrodlo {
+            Some(z) if z != zdjecia => println!("{} to mapa z innego folderu: {}", mapa.display(), z.display()),
+            _ => return Ok(mapa),
+        }
+        n += 1;
+    }
+}
+
+fn buduj(mapa: &Path) -> Result<(), String> {
+    stan::wczytaj(mapa)?;
+    let _blokada = stan::zablokuj(mapa)?;
+    strona::buduj(mapa, &stan::wczytaj(mapa)?)
 }
 
 /// Systemowe okno wyboru folderu. `None`: anulowane albo brak programu, który je pokaże.
@@ -64,8 +91,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let wynik = match args[..] {
-        ["skanuj", zdjecia, mapa] => skan::skanuj(Path::new(zdjecia), Path::new(mapa)),
-        ["buduj", mapa] => stan::wczytaj(Path::new(mapa)).and_then(|s| strona::buduj(Path::new(mapa), &s)),
+        ["skanuj", zdjecia, mapa, ref opcje @ ..] if opcje.iter().all(|o| ["--nowe-zrodlo", "--wyczysc"].contains(o)) => {
+            let zgody = Zgody { nowe_zrodlo: opcje.contains(&"--nowe-zrodlo"), wyczysc: opcje.contains(&"--wyczysc") };
+            skan::skanuj(Path::new(zdjecia), Path::new(mapa), zgody)
+        }
+        ["buduj", mapa] => buduj(Path::new(mapa)),
         ["edytuj", mapa] => serwer::edytuj(Path::new(mapa), PORT, false),
         ["edytuj", mapa, port] => match port.parse() {
             Ok(p) => serwer::edytuj(Path::new(mapa), p, false),
