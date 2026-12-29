@@ -4,6 +4,7 @@ mod serwer;
 mod skan;
 mod stan;
 mod strona;
+mod wysylka;
 
 use skan::Zgody;
 use std::ffi::OsStr;
@@ -15,6 +16,7 @@ geo-mapa                                       okno wyboru folderu, dalej jak ni
 geo-mapa <folder>                              najprościej: folder ze zdjęciami albo gotowa mapa;
                                                zrobi mapę w ~/Geo-mapa/<nazwa> i otworzy ją w przeglądarce
 
+geo-mapa wyslij <folder-mapy>                  strona do internetu (Firebase Hosting), najpierw pyta o zgodę
 geo-mapa skanuj <folder-zdjęć> <folder-mapy>   nowe i zmienione zdjęcia trafiają na mapę
 geo-mapa edytuj <folder-mapy> [port]           ustawianie pozycji w przeglądarce (domyślnie port 47400)
 geo-mapa buduj  <folder-mapy>                  strona od nowa, np. po zmianie ustawienia.json
@@ -61,7 +63,7 @@ fn wolna_mapa(mapy: &Path, nazwa: &str, zdjecia: &Path) -> Result<PathBuf, Strin
     }
 }
 
-fn buduj(mapa: &Path) -> Result<(), String> {
+pub fn buduj(mapa: &Path) -> Result<(), String> {
     stan::wczytaj(mapa)?;
     let _blokada = stan::zablokuj(mapa)?;
     strona::buduj(mapa, &stan::wczytaj(mapa)?)
@@ -95,13 +97,14 @@ fn main() -> ExitCode {
             let zgody = Zgody { nowe_zrodlo: opcje.contains(&"--nowe-zrodlo"), wyczysc: opcje.contains(&"--wyczysc") };
             skan::skanuj(Path::new(zdjecia), Path::new(mapa), zgody)
         }
+        ["wyslij", mapa] => wysylka::wyslij(Path::new(mapa)),
         ["buduj", mapa] => buduj(Path::new(mapa)),
         ["edytuj", mapa] => serwer::edytuj(Path::new(mapa), PORT, false),
         ["edytuj", mapa, port] => match port.parse() {
             Ok(p) => serwer::edytuj(Path::new(mapa), p, false),
             Err(_) => Err(format!("Zły numer portu: {port}")),
         },
-        [folder] if !folder.starts_with('-') && !["skanuj", "edytuj", "buduj"].contains(&folder) => otworz(Path::new(folder)),
+        [folder] if !folder.starts_with('-') && !["skanuj", "edytuj", "buduj", "wyslij"].contains(&folder) => otworz(Path::new(folder)),
         [] => match wybierz_folder() {
             Some(folder) => otworz(&folder),
             None => {

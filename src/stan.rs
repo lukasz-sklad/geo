@@ -123,6 +123,8 @@ pub struct Ustawienia {
     pub klucz_google: String,
     /// Adres, pod którym leży `strona`, np. `https://example.org/mapa`. Potrzebny tylko do zdjęć w KML i CSV.
     pub adres_strony: String,
+    /// Identyfikator projektu Google, w którym działa Firebase Hosting.
+    pub projekt_firebase: String,
 }
 
 fn czytaj<T: DeserializeOwned>(p: &Path) -> Result<T, String> {

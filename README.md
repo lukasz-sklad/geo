@@ -38,6 +38,16 @@ pliki. Zdjęcia usunięte z folderu znikają ze strony (pusty folder wymaga `ska
 Po przeniesieniu całego folderu zdjęć dodaj `--nowe-zrodlo`. Ręczne pozycje i kolory zostają, także po przeniesieniu pliku
 i po ponownym eksporcie z Lightrooma pod tą samą nazwą.
 
+## Strona w internecie
+
+1. W [konsoli Firebase](https://console.firebase.google.com) dodaj Firebase do projektu Google, w którym jest klucz map.
+2. Raz zaloguj się: `npx firebase-tools@16 login` (potrzebny Node.js 22 lub nowszy).
+3. Wpisz identyfikator projektu w `ustawienia.json` jako `projekt_firebase`, a do dozwolonych witryn klucza dodaj
+   `https://<projekt>.web.app` i `https://<projekt>.web.app/*`.
+4. `geo-mapa wyslij <folder-mapy>` – pokazuje liczbę zdjęć i pyta, zanim cokolwiek wyśle. Tak samo wysyłasz zmiany.
+
+Strona jest publiczna. Wysyłane są tylko zdjęcia z pozycją, zmniejszone i bez EXIF.
+
 ## Klucz Google
 
 Bez klucza mapa jest przyciemniona i ma napis „For development purposes only”. Klucz (Maps JavaScript API) wpisz
