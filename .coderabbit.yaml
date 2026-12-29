@@ -1,0 +1,26 @@
+language: pl-PL
+early_access: false
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!strona/markerclusterer.js"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "strona/mapa.js"
+      instructions: |
+        Nazwy folderów i plików tylko przez textContent / DOM API, nigdy przez innerHTML.
+        Publiczna strona nie może dostać zdjęć bez pozycji ani ścieżek z dysku.
+    - path: "src/**/*.rs"
+      instructions: |
+        Oryginalne zdjęcia są tylko czytane. Na stronę nie trafia EXIF. Serwer edytora słucha tylko
+        na 127.0.0.1 i sprawdza Host oraz Origin.
+chat:
+  auto_reply: true
