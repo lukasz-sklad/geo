@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapa zdjęć</title>
+<link rel="stylesheet" href="mapa.css">
+</head>
+<body>
+<nav id="panel" aria-label="Kategorie zdjęć">
+  <h1 id="tytul"></h1>
+  <div id="kategorie"></div>
+  <section id="bez-pozycji" hidden>
+    <h2>Bez pozycji <span id="ile-bez"></span></h2>
+    <p id="podpowiedz"></p>
+    <div id="do-ustawienia"></div>
+  </section>
+</nav>
+<main>
+  <div id="mapa"></div>
+  <p id="komunikat" role="status" hidden></p>
+  <article id="karta" hidden>
+    <button id="zamknij" type="button" aria-label="Zamknij zdjęcie">×</button>
+    <a id="pelne" target="_blank" rel="noopener"><img id="foto" alt=""></a>
+    <div id="opis">
+      <h2 id="nazwa"></h2>
+      <p id="kat"></p>
+      <p id="wsp"></p>
+      <p id="akcje">
+        <a id="google" target="_blank" rel="noopener">Otwórz w Mapach Google</a>
+        <button id="cofnij" type="button" hidden>Usuń ręczną pozycję</button>
+      </p>
+      <p id="strzalki" hidden>
+        <button id="poprz" type="button" aria-label="Poprzednie zdjęcie">‹</button>
+        <span id="ktore"></span>
+        <button id="nast" type="button" aria-label="Następne zdjęcie">›</button>
+      </p>
+    </div>
+  </article>
+</main>
+<script src="dane.js"></script>
+<script src="markerclusterer.js"></script>
+<script src="mapa.js"></script>
+</body>
+</html>

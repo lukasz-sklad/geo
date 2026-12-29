@@ -1,0 +1,22 @@
+[package]
+name = "geo-mapa"
+version = "0.1.0"
+edition = "2021"
+description = "Mapa Google ze zdjęć w folderach: foldery to kategorie, podfoldery to podkategorie"
+publish = false
+
+[dependencies]
+image = { version = "0.25.6", default-features = false, features = ["jpeg", "png", "webp"] }
+kamadak-exif = "0.6"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tiny_http = "0.12"
+
+[profile.release]
+lto = "thin"
+
+# Bez tego miniatury w wersji testowej powstają bardzo wolno.
+[profile.dev.package."*"]
+opt-level = 3

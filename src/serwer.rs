@@ -1,0 +1,97 @@
+//! Edytor pozycji: strona mapy z zapisem, dostępna tylko z tego komputera.
+
+use crate::stan::{self, Punkt};
+use crate::strona;
+use serde::Deserialize;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use tiny_http::{Header, Method, Request, Response, Server};
+
+const MAKS_TRESC: u64 = 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Zmiana {
+    ids: Vec<String>,
+    lat: Option<f64>,
+    lng: Option<f64>,
+}
+
+type Odpowiedz = (u16, &'static str, Vec<u8>);
+
+pub fn edytuj(mapa: &Path, port: u16) -> Result<(), String> {
+    stan::wczytaj(mapa)?;
+    let serwer = Server::http(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e}"))?;
+    println!("Edytor: http://localhost:{port}/   (koniec: Ctrl+C)");
+    for mut r in serwer.incoming_requests() {
+        let (kod, typ, tresc) = obsluz(mapa, port, &mut r).unwrap_or_else(|e| {
+            eprintln!("Błąd: {e}");
+            (500, "text/plain; charset=utf-8", e.into_bytes())
+        });
+        let mut odp = Response::from_data(tresc).with_status_code(kod);
+        for (n, w) in [("Content-Type", typ), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")] {
+            odp.add_header(Header::from_bytes(n, w).expect("stały nagłówek"));
+        }
+        let _ = r.respond(odp);
+    }
+    Ok(())
+}
+
+fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
+    r.headers().iter().find(|h| h.field.equiv(n)).map(|h| h.value.as_str())
+}
+
+fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> {
+    let tekst = |kod, t: &str| Ok((kod, "text/plain; charset=utf-8", t.as_bytes().to_vec()));
+    // Host i Origin: obca strona otwarta w przeglądarce nie odczyta ani nie zmieni mapy.
+    let swoje = [format!("localhost:{port}"), format!("127.0.0.1:{port}")];
+    if !naglowek(r, "Host").is_some_and(|h| swoje.iter().any(|s| s == h)) {
+        return tekst(403, "Zły adres");
+    }
+    let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
+    match (r.method(), sciezka.as_str()) {
+        (Method::Post, "/api/pozycje") => {
+            if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
+                return tekst(403, "Obca strona");
+            }
+            let mut t = Vec::new();
+            r.as_reader().take(MAKS_TRESC + 1).read_to_end(&mut t).map_err(|e| e.to_string())?;
+            if t.len() as u64 > MAKS_TRESC {
+                return tekst(413, "Za dużo danych");
+            }
+            let Ok(z) = serde_json::from_slice::<Zmiana>(&t) else { return tekst(400, "Złe dane") };
+            let punkt = match (z.lat, z.lng) {
+                (None, None) => None,
+                (Some(a), Some(b)) if Punkt::poprawny(a, b).is_some() => Punkt::poprawny(a, b),
+                _ => return tekst(400, "Złe współrzędne"),
+            };
+            // Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
+            let mut s = stan::wczytaj(mapa)?;
+            s.ustaw(&z.ids, punkt);
+            stan::zapisz(mapa, &s)?;
+            strona::buduj(mapa, &s)?;
+            tekst(200, "ok")
+        }
+        (Method::Get, "/dane.js") => {
+            let js = strona::dane_js(&stan::wczytaj(mapa)?, &stan::ustawienia(mapa)?, true);
+            Ok((200, "text/javascript; charset=utf-8", js.into_bytes()))
+        }
+        (Method::Get, s) => {
+            let s = if s == "/" { "index.html" } else { &s[1..] };
+            if let Some((_, typ, t)) = strona::PLIKI.iter().find(|p| p.0 == s) {
+                return Ok((200, typ, t.as_bytes().to_vec()));
+            }
+            let id = s.split_once('/').filter(|(f, _)| crate::skan::WERSJE.iter().any(|w| w.0 == *f));
+            match id.and_then(|(f, n)| Some((f, n.strip_suffix(".jpg")?))) {
+                Some((f, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    match fs::read(mapa.join("obrazy").join(f).join(format!("{id}.jpg"))) {
+                        Ok(t) => Ok((200, "image/jpeg", t)),
+                        Err(_) => tekst(404, "Nie ma takiego zdjęcia"),
+                    }
+                }
+                _ => tekst(404, "Nie ma takiej strony"),
+            }
+        }
+        _ => tekst(405, "Niedozwolone"),
+    }
+}

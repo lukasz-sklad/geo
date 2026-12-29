@@ -1,0 +1,48 @@
+:root { color-scheme: dark; --tlo: #1b1b1b; --linia: #3a3a3a; --tekst: #f1f1f1; --cichy: #b4b4b4; --akcent: #8ab4f8; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: flex; background: var(--tlo); color: var(--tekst); font: 16px/1.4 system-ui, sans-serif; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+a { color: var(--akcent); }
+:focus-visible { outline: 2px solid var(--akcent); outline-offset: 1px; }
+
+#panel { width: 300px; flex: none; overflow-y: auto; padding: 16px; }
+h1 { font-size: 1.25rem; margin: 0 0 12px; overflow-wrap: anywhere; }
+h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+.kategoria { border-top: 1px solid var(--linia); padding: 10px 0; }
+.wiersz { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.wiersz label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; overflow-wrap: anywhere; }
+.wiersz input { width: 18px; height: 18px; flex: none; accent-color: var(--akcent); }
+.wiersz svg { width: 18px; height: 24px; flex: none; }
+.glowna { font-weight: 600; }
+.pod { padding-left: 14px; }
+.rozwin { flex: none; min-width: 44px; padding: 4px 6px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
+.rozwin::after { content: " ▸"; }
+.rozwin[aria-expanded="true"]::after { content: " ▾"; }
+.rozwin:hover { background: #2c2c2c; }
+.siatka, #do-ustawienia { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px 0; }
+.mini { padding: 0; border-radius: 6px; overflow: hidden; aspect-ratio: 1; border: 3px solid transparent; }
+.mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mini[aria-pressed="true"] { border-color: var(--akcent); }
+#bez-pozycji { border-top: 1px solid var(--linia); padding-top: 12px; }
+#podpowiedz { color: var(--cichy); font-size: .875rem; margin: 6px 0; }
+
+main { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
+#mapa { flex: 1; min-height: 0; background: #dfe5df; }
+#komunikat { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000d; max-width: 90%; }
+#karta { flex: none; height: 44%; display: flex; gap: 16px; padding: 12px; position: relative; border-top: 1px solid var(--linia); }
+#pelne { flex: 1; min-width: 0; display: flex; justify-content: center; }
+#foto { max-width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
+#opis { width: 240px; flex: none; padding-right: 28px; }
+#opis p { margin: 6px 0; color: var(--cichy); }
+#akcje button, #strzalki button { border: 1px solid var(--linia); border-radius: 6px; padding: 6px 12px; color: var(--tekst); }
+#akcje button { margin-top: 8px; }
+#zamknij { position: absolute; top: 6px; right: 8px; font-size: 1.6rem; line-height: 1; width: 40px; height: 40px; }
+
+@media (max-width: 700px) {
+  body { flex-direction: column-reverse; }
+  #panel { width: 100%; max-height: 34dvh; }
+  #karta { height: 55%; flex-direction: column; gap: 8px; }
+  #pelne { min-height: 0; }
+  #opis { width: 100%; }
+}

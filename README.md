@@ -1,3 +1,45 @@
 # geo-mapa
 
-Mapa Google ze zdjęć w folderach. Folder to kategoria, folder w nim to podkategoria.
+Mapa Google ze zdjęć w folderach. Folder to kategoria, folder w nim to podkategoria. Oryginały są tylko czytane.
+
+```sh
+cargo build --release
+target/release/geo-mapa skanuj <folder-zdjęć> mapy/<nazwa>   # także po dołożeniu folderów
+target/release/geo-mapa edytuj mapy/<nazwa>                  # zdjęcia bez GPS: zaznacz i kliknij na mapie
+target/release/geo-mapa buduj  mapy/<nazwa>                  # po zmianie ustawienia.json
+```
+
+W `mapy/<nazwa>`:
+
+| Plik | Co to jest |
+|---|---|
+| `strona/` | gotowa strona; tylko ten folder idzie na serwer |
+| `ustawienia.json` | tytuł, klucz Google, adres strony |
+| `stan.json` | ręczne pozycje i kolory – **zrób kopię zapasową** |
+| `eksport/` | `punkty.csv` i `mapa.kml` do Moich Map Google, `bez_pozycji.csv` |
+| `obrazy/` | zmniejszone zdjęcia bez EXIF, odtwarzane przez `skanuj` |
+
+## Mac
+
+Rozpakuj `Geo-mapa-mac.zip` i kliknij dwukrotnie `Geo-mapa.command`. Wybierasz folder ze zdjęciami, a program robi mapę
+w `Geo-mapa/<nazwa folderu>` w folderze domowym i otwiera edytor. Tak samo dokładasz zdjęcia: jeszcze raz ten sam folder.
+
+Program nie ma płatnego podpisu Apple, więc za pierwszym razem macOS go zablokuje. Jednorazowo wpisz w Terminalu
+`xattr -dr com.apple.quarantine ` i przeciągnij tam rozpakowany folder.
+
+## Nowe zdjęcia
+
+Dołóż foldery do folderu zdjęć i uruchom `skanuj` z tym samym folderem mapy. Przetwarzane są tylko nowe i zmienione
+pliki. Zdjęcia usunięte z folderu znikają ze strony. Ręczne pozycje i kolory zostają, także po przeniesieniu pliku
+i po ponownym eksporcie z Lightrooma pod tą samą nazwą.
+
+## Klucz Google
+
+Bez klucza mapa jest przyciemniona i ma napis „For development purposes only”. Klucz (Maps JavaScript API) wpisz
+w `ustawienia.json` jako `klucz_google` i uruchom `buduj`. Klucz widać w kodzie strony, więc w Google Cloud ogranicz
+go do adresu strony i `http://localhost:47400/*` oraz do samego Maps JavaScript API.
+
+## GPS z Lightrooma
+
+Przy eksporcie: Metadane › Wszystkie metadane, „Usuń informacje o położeniu” odznaczone.
+Obsługiwane pliki: JPG, PNG, WebP.
