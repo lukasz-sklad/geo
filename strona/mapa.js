@@ -4,6 +4,8 @@
 const D = window.DANE;
 const $ = (id) => document.getElementById(id);
 const porownaj = new Intl.Collator("pl", { numeric: true }).compare;
+// Bez rozszerzenia, żeby „Doniczki.jpg” było przed „Doniczki-2.jpg”.
+const porownajNazwy = (a, b) => porownaj(a.nazwa.replace(/\.\w+$/, ""), b.nazwa.replace(/\.\w+$/, ""));
 const grupaZdjecia = (z) => `${z.kat}/${z.pod}`;
 
 let mapa, klaster;
@@ -127,7 +129,7 @@ function rysujPinezki() {
       title: p.zdjecia.length > 1 ? `${z.nazwa} i ${p.zdjecia.length - 1} więcej` : z.nazwa,
       draggable: D.edycja,
     });
-    p.marker.addListener("click", () => otworz(p.zdjecia, 0));
+    p.marker.addListener("click", () => otworz(p.zdjecia[0]));
     p.marker.addListener("dragend", (e) => zapisz(p.zdjecia, { lat: e.latLng.lat(), lng: e.latLng.lng() }));
   }
   pokazWidoczne();
@@ -153,17 +155,18 @@ function pokazNaMapie(z) {
     rysujPanel();
     pokazWidoczne();
   }
-  const razem = pinezki.get(`${g}|${z.lat}|${z.lng}`)?.zdjecia ?? [z];
-  otworz(razem, razem.indexOf(z));
+  otworz(z);
   if (!mapa) return;
   mapa.setZoom(Math.max(mapa.getZoom(), 18));
 }
 
 // ---- Karta zdjęcia -----------------------------------------------------------------------------
 
-function otworz(zdjecia, i) {
+/** Strzałki przechodzą przez wszystkie zdjęcia z tego samego folderu, które są na mapie. */
+function otworz(z) {
+  const zdjecia = D.zdjecia.filter((x) => x.lat != null && grupaZdjecia(x) === grupaZdjecia(z));
+  const i = zdjecia.indexOf(z);
   otwarte = { zdjecia, i };
-  const z = zdjecia[i];
   $("foto").src = `zdjecia/${z.id}.jpg`;
   $("foto").alt = z.nazwa;
   $("pelne").href = `zdjecia/${z.id}.jpg`;
@@ -196,7 +199,7 @@ function zamknij() {
 function przesun(o) {
   if (!otwarte) return;
   const n = otwarte.zdjecia.length;
-  otworz(otwarte.zdjecia, (otwarte.i + o + n) % n);
+  otworz(otwarte.zdjecia[(otwarte.i + o + n) % n]);
 }
 
 // ---- Edytor (tylko z „geo-mapa edytuj”) --------------------------------------------------------
@@ -204,7 +207,7 @@ function przesun(o) {
 function bezPozycji() {
   return D.zdjecia
     .filter((z) => z.lat == null)
-    .sort((a, b) => porownaj(a.kat, b.kat) || porownaj(a.pod, b.pod) || porownaj(a.nazwa, b.nazwa));
+    .sort((a, b) => porownaj(a.kat, b.kat) || porownaj(a.pod, b.pod) || porownajNazwy(a, b));
 }
 
 function rysujBezPozycji() {
@@ -325,7 +328,7 @@ window.startMapy = () => {
 };
 window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
 
-D.zdjecia.sort((a, b) => porownaj(a.nazwa, b.nazwa));
+D.zdjecia.sort(porownajNazwy);
 document.title = D.tytul;
 $("tytul").textContent = D.tytul;
 $("edycja").addEventListener("change", zapiszOpis);

@@ -25,7 +25,7 @@ W `mapy/<nazwa>`:
 
 ## Nazwa i tekst zdjęcia
 
-W edytorze kliknij pinezkę albo miniaturę zdjęcia, które jest już na mapie. Pod zdjęciem wpisujesz nazwę i tekst;
+W edytorze kliknij pinezkę albo miniaturę zdjęcia, które jest już na mapie. Obok zdjęcia wpisujesz nazwę i tekst;
 zapisują się po wyjściu z pola. Bez nazwy widać nazwę pliku.
 
 ## Mac
