@@ -10,6 +10,10 @@
 <nav id="panel" aria-label="Kategorie zdjęć">
   <h1 id="tytul"></h1>
   <div id="kategorie"></div>
+  <p id="pobierz">Pobierz listę:
+    <a href="punkty.csv" download title="Nazwy, teksty, współrzędne i linki do zdjęć">Excel (CSV)</a>
+    <a href="mapa.kml" download title="Do Google Earth i Moich Map Google">KML</a>
+  </p>
   <section id="bez-pozycji" hidden>
     <h2>Do ręcznego ustawienia <span id="ile-bez"></span></h2>
     <p id="podpowiedz"></p>
@@ -38,6 +42,7 @@
         <label>Nazwa <input id="e-nazwa" maxlength="120"></label>
         <label>Tekst <textarea id="e-tekst" maxlength="2000" rows="3"></textarea></label>
         <span id="zapisano" role="status"></span>
+        <button id="ponow" type="submit" hidden>Zapisz ponownie</button>
       </form>
       <p id="akcje">
         <a id="google" target="_blank" rel="noopener">Otwórz w Mapach Google</a>

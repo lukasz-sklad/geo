@@ -21,8 +21,18 @@ case ${#mapy[@]} in
   0) echo "Nie ma jeszcze żadnej mapy. Najpierw uruchom Geo-mapę."; koniec ;;
   1) mapa=${mapy[0]} ;;
   *)
-    lista=(); for m in "${mapy[@]}"; do lista+=("$m" "$m"); done
-    mapa=$(kdialog --title "Geo-mapa" --menu "Którą mapę wysłać do internetu?" "${lista[@]}" 2>/dev/null) || exit ;;
+    pytanie="Którą mapę wysłać do internetu?"
+    if command -v kdialog >/dev/null; then
+      lista=(); for m in "${mapy[@]}"; do lista+=("$m" "$m"); done
+      mapa=$(kdialog --title "Geo-mapa" --menu "$pytanie" "${lista[@]}" 2>/dev/null) || exit
+    elif command -v zenity >/dev/null; then
+      mapa=$(zenity --list --title="Geo-mapa" --text="$pytanie" --column="Mapa" "${mapy[@]}" 2>/dev/null) || exit
+    else
+      echo "$pytanie"
+      PS3="Numer mapy: "
+      select mapa in "${mapy[@]}"; do [ -n "$mapa" ] && break; done
+    fi
+    [ -n "$mapa" ] || { echo "Nic nie wybrano."; koniec; } ;;
 esac
 echo "Mapa: $mapa"
 "$PROGRAM" wyslij "$MAPY/$mapa"

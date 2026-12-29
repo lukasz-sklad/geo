@@ -70,37 +70,43 @@ pub fn buduj(mapa: &Path, s: &Stan) -> Result<(), String> {
 
     let eksport = mapa.join("eksport");
     fs::create_dir_all(&eksport).map_err(|e| e.to_string())?;
-    stan::zapisz_plik(&eksport.join("punkty.csv"), csv(&na_mapie, &u, s).as_bytes())?;
-    stan::zapisz_plik(&eksport.join("mapa.kml"), kml(&na_mapie, &u, s).as_bytes())?;
+    for (nazwa, tresc) in [("punkty.csv", csv(&na_mapie, &u, s)), ("mapa.kml", kml(&na_mapie, &u, s))] {
+        stan::zapisz_plik(&eksport.join(nazwa), tresc.as_bytes())?;
+        stan::zapisz_plik(&cel.join(nazwa), tresc.as_bytes())?; // do pobrania ze strony
+    }
     let bez: String = s.zdjecia.iter().filter(|z| s.pozycja(z).is_none()).map(|z| format!("{}\n", pole(&z.sciezka))).collect();
-    stan::zapisz_plik(&eksport.join("bez_pozycji.csv"), format!("Plik\n{bez}").as_bytes())
+    stan::zapisz_plik(&eksport.join("bez_pozycji.csv"), format!("\u{feff}Plik\n{bez}").as_bytes())
 }
 
 fn adres(u: &Ustawienia, w: &str, z: &Zdjecie) -> String {
-    let a = u.adres_strony.trim_end_matches('/');
-    if a.is_empty() {
-        String::new()
-    } else {
-        format!("{a}/{w}/{}.jpg", z.id)
+    match (u.adres_strony.trim_end_matches('/'), u.projekt_firebase.as_str()) {
+        ("", "") => String::new(),
+        ("", projekt) => format!("https://{projekt}.web.app/{w}/{}.jpg", z.id),
+        (a, _) => format!("{a}/{w}/{}.jpg", z.id),
     }
 }
 
 fn pole(t: &str) -> String {
-    format!("\"{}\"", t.replace('"', "\"\""))
+    // Arkusz potraktowałby taki tekst jak formułę; apostrof każe mu zostawić go tekstem.
+    let formula = if t.starts_with(['=', '+', '-', '@', '\t', '\r']) { "'" } else { "" };
+    format!("\"{formula}{}\"", t.replace('"', "\"\""))
 }
 
+/// Układ dla polskiego Excela: średniki, przecinek w liczbach i znacznik UTF-8, bez którego psują się polskie litery.
 fn csv(z: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
-    let mut t = String::from("Nazwa,Tekst,Kategoria,Podkategoria,Szerokosc,Dlugosc,Data,Zdjecie\n");
+    let liczba = |x: f64| format!("{x:.6}").replace('.', ",");
+    let mut t = String::from("\u{feff}Nazwa;Tekst;Kategoria;Podkategoria;Szerokość;Długość;Data;Zdjęcie\r\n");
     for (z, p) in z {
         t += &format!(
-            "{},{},{},{},{},{},{},{}\n",
+            "{};{};{};{};{};{};{};{}\r\n",
             pole(s.nazwa(z)),
             pole(s.tekst(z)),
             pole(&z.kategoria),
             pole(&z.podkategoria),
-            p.lat,
-            p.lng,
-            pole(z.czas.as_deref().unwrap_or("")),
+            liczba(p.lat),
+            liczba(p.lng),
+            // EXIF zapisuje datę jako 2022:12:09, a arkusz rozpoznaje 2022-12-09.
+            pole(&z.czas.as_deref().unwrap_or("").replacen(':', "-", 2)),
             pole(&adres(u, "zdjecia", z)),
         );
     }
@@ -108,6 +114,8 @@ fn csv(z: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
 }
 
 fn xml(t: &str) -> String {
+    // XML 1.0 nie dopuszcza tych znaków w żadnej postaci, a jeden psuje cały plik.
+    let t = t.replace(|c: char| (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}'), " ");
     t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -142,4 +150,40 @@ fn kml(lista: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
         t += "</Folder>\n";
     }
     t + "</Document></kml>\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{csv, pole, xml};
+    use crate::stan::{Stan, Ustawienia};
+
+    #[test]
+    fn csv_dla_polskiego_excela() {
+        let s: Stan = serde_json::from_value(serde_json::json!({
+            "zrodlo": null, "kolory": {},
+            "zdjecia": [{ "id": "ab", "sciezka": "Ławki/1.jpg", "kategoria": "Ławki", "podkategoria": "", "czas": "2022:12:09 13:49:59", "gps": null, "rozmiar": 1, "zmieniony": null }],
+            "reczne": [],
+        }))
+        .unwrap();
+        let u = Ustawienia { projekt_firebase: "geo-test".into(), ..Default::default() };
+        let t = csv(&[(&s.zdjecia[0], crate::stan::Punkt::poprawny(52.1, 21.25).unwrap())], &u, &s);
+        assert!(t.starts_with('\u{feff}'));
+        assert_eq!(
+            t.lines().nth(1).unwrap(),
+            "\"1.jpg\";\"\";\"Ławki\";\"\";52,100000;21,250000;\"2022-12-09 13:49:59\";\"https://geo-test.web.app/zdjecia/ab.jpg\""
+        );
+    }
+
+    #[test]
+    fn csv_bez_formul() {
+        for f in ["=1+1", "+1", "-1", "@A1", "\t=1", "\r=1"] {
+            assert_eq!(pole(f), format!("\"'{f}\""));
+        }
+        assert_eq!(pole("Ławka \"A\" = 2 m"), "\"Ławka \"\"A\"\" = 2 m\"");
+    }
+
+    #[test]
+    fn xml_bez_niedozwolonych_znakow() {
+        assert_eq!(xml("a\u{b}b\u{0}c\u{ffff}\n<ł>"), "a b c \n&lt;ł&gt;");
+    }
 }

@@ -120,6 +120,11 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
             if let Some((_, typ, t)) = strona::PLIKI.iter().find(|p| p.0 == s) {
                 return Ok((200, typ, t.as_bytes().to_vec()));
             }
+            for (n, typ) in [("punkty.csv", "text/csv; charset=utf-8"), ("mapa.kml", "application/vnd.google-earth.kml+xml")] {
+                if s == n {
+                    return Ok((200, typ, fs::read(mapa.join("strona").join(n)).map_err(|e| format!("{n}: {e}"))?));
+                }
+            }
             let id = s.split_once('/').filter(|(f, _)| crate::skan::WERSJE.iter().any(|w| w.0 == *f));
             match id.and_then(|(f, n)| Some((f, n.strip_suffix(".jpg")?))) {
                 Some((f, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) => {

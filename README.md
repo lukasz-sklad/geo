@@ -17,10 +17,10 @@ W `mapy/<nazwa>`:
 
 | Plik | Co to jest |
 |---|---|
-| `strona/` | gotowa strona; tylko ten folder idzie na serwer |
+| `strona/` | gotowa strona; na serwer idzie jej kopia `do-wyslania/`, robiona przed pytaniem o zgodę |
 | `ustawienia.json` | tytuł, klucz Google, adres strony |
 | `stan.json` | ręczne pozycje i kolory – **zrób kopię zapasową** |
-| `eksport/` | `punkty.csv` i `mapa.kml` do Moich Map Google, `bez_pozycji.csv` |
+| `eksport/` | `punkty.csv` do Excela, `mapa.kml` do Google Earth i Moich Map Google (oba także do pobrania ze strony), `bez_pozycji.csv` |
 | `obrazy/` | zmniejszone zdjęcia bez EXIF, odtwarzane przez `skanuj` |
 
 ## Nazwa i tekst zdjęcia

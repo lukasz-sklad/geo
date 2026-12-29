@@ -175,10 +175,11 @@ function otworz(z) {
   $("tekst").hidden = D.edycja || !z.tekst;
   $("edycja").hidden = !D.edycja;
   if (D.edycja) {
-    $("e-nazwa").value = z.nazwa === z.plik ? "" : z.nazwa;
+    const { nazwa, tekst } = z.szkic ?? zapisanyOpis(z);
+    $("e-nazwa").value = nazwa;
     $("e-nazwa").placeholder = z.plik;
-    $("e-tekst").value = z.tekst;
-    $("zapisano").textContent = "";
+    $("e-tekst").value = tekst;
+    pokazStanOpisu(z, "");
   }
   $("kat").textContent = z.pod ? `${z.kat} / ${z.pod}` : z.kat;
   $("wsp").textContent = `${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}`;
@@ -203,13 +204,21 @@ function przesun(o) {
 }
 
 // Wysokość karty w procentach okna. Zapamiętana w tej przeglądarce, osobno dla każdego oglądającego.
+let wysokosc = null; // wybrana przez oglądającego; null: domyślna z mapa.css
+
 function ustawWysokosc(procent, zapamietaj) {
+  wysokosc = ograniczWysokosc(procent);
+  if (zapamietaj) pamiec(wysokosc);
+}
+
+/** Bez zmiany wybranej wielkości, żeby wróciła, gdy okno znowu będzie większe. */
+function ograniczWysokosc(procent) {
   const okno = document.documentElement.clientHeight;
   const najwiecej = Math.min(80, (100 * ($("mapa").parentElement.clientHeight - 110)) / okno); // mapa nie znika
   const p = Math.round(Math.max(20, Math.min(najwiecej, procent)) * 10) / 10;
   document.documentElement.style.setProperty("--karta", `${p}dvh`);
   $("uchwyt").setAttribute("aria-valuenow", Math.round(p));
-  if (zapamietaj) pamiec(p);
+  return p;
 }
 
 /** Przeglądarka może blokować pamięć strony; wtedy wielkość po prostu wraca do domyślnej. */
@@ -241,7 +250,7 @@ function uruchomUchwyt() {
   });
   const koniec = (e) => {
     if (!start) return;
-    if (e.clientY !== start.y || e.type === "pointercancel") pamiec(Math.round(wysokoscKarty() * 10) / 10);
+    if (wysokosc !== null) pamiec(wysokosc);
     start = null;
     u.classList.remove("ciagnie");
     poZmianieWysokosci();
@@ -249,6 +258,7 @@ function uruchomUchwyt() {
   u.addEventListener("pointerup", koniec);
   u.addEventListener("pointercancel", koniec);
   u.addEventListener("dblclick", () => {
+    wysokosc = null;
     document.documentElement.style.removeProperty("--karta");
     u.removeAttribute("aria-valuenow");
     pamiec(null);
@@ -261,6 +271,8 @@ function uruchomUchwyt() {
     ustawWysokosc(wysokoscKarty() + o, true);
     poZmianieWysokosci();
   });
+  // Miejsce na mapę i kartę zmienia się z oknem, obrotem telefonu i rozwijaniem folderów w menu.
+  new ResizeObserver(() => wysokosc !== null && ograniczWysokosc(wysokosc)).observe($("mapa").parentElement);
 }
 
 // ---- Edytor (tylko z „geo-mapa edytuj”) --------------------------------------------------------
@@ -318,7 +330,7 @@ async function zapisz(zdjecia, punkt) {
     });
     if (o.status === 409) {
       komunikat("Zdjęcia zmieniły się od otwarcia edytora. Odświeżam…");
-      setTimeout(() => location.reload(), 1500);
+      setTimeout(przeladuj, 1500);
       return;
     }
     if (!o.ok) throw new Error(await o.text());
@@ -330,7 +342,7 @@ async function zapisz(zdjecia, punkt) {
       }
       komunikat("");
     } else if (!bladStrony) {
-      location.reload(); // po cofnięciu może wrócić GPS ze zdjęcia, zna go tylko serwer
+      przeladuj(); // po cofnięciu może wrócić GPS ze zdjęcia, zna go tylko serwer
       return;
     }
     if (bladStrony) komunikat(`Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`);
@@ -342,31 +354,93 @@ async function zapisz(zdjecia, punkt) {
   rysujPinezki();
 }
 
+const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
+const opisZPol = () => ({ nazwa: $("e-nazwa").value.trim(), tekst: $("e-tekst").value.trim() });
+
+/** `z.szkic` to opis, którego serwer jeszcze nie potwierdził: w trakcie zapisu albo po błędzie. */
+function pokazStanOpisu(z, wynik) {
+  $("zapisano").textContent = z.szkic ? (z.szkic.blad ?? "Zapisuję…") : wynik;
+  $("ponow").hidden = !z.szkic?.blad;
+}
+
+let kolejkaOpisow = Promise.resolve(); // po kolei, żeby starszy zapis nie dotarł po nowszym
+
 /** Zapis po wyjściu z pola. Zdjęcie zapamiętane od razu, bo wyjście bywa kliknięciem w następne. */
-async function zapiszOpis() {
+function zapiszOpis() {
   if (!otwarte) return;
   const z = otwarte.zdjecia[otwarte.i];
-  const [nazwa, tekst] = [$("e-nazwa").value.trim(), $("e-tekst").value.trim()];
+  const szkic = opisZPol();
+  z.szkic = szkic;
+  pokazStanOpisu(z);
+  kolejkaOpisow = kolejkaOpisow.then(() => wyslijOpis(z, szkic));
+}
+
+async function wyslijOpis(z, szkic) {
+  if (z.szkic !== szkic) return; // w kolejce czeka już nowsza wersja
   let wynik = "Zapisano";
   try {
     const o = await fetch("api/opis", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: z.id, nazwa, tekst }),
+      body: JSON.stringify({ id: z.id, nazwa: szkic.nazwa, tekst: szkic.tekst }),
     });
+    if (o.status === 409) {
+      szkic.blad = "Zdjęcie zmieniło się od otwarcia edytora.";
+      komunikat("Zdjęcia zmieniły się od otwarcia edytora. Odświeżam…");
+      setTimeout(przeladuj, 1500);
+      return;
+    }
     if (!o.ok) throw new Error(await o.text());
     const { bladStrony } = await o.json();
     if (bladStrony) wynik = `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`;
-    Object.assign(z, { nazwa: nazwa || z.plik, tekst });
+    Object.assign(z, { nazwa: szkic.nazwa || z.plik, tekst: szkic.tekst });
+    if (z.szkic === szkic) delete z.szkic;
   } catch (e) {
-    wynik = `Nie zapisano: ${e.message}`;
+    szkic.blad = `Nie zapisano: ${e.message}`;
     komunikat(`Nie zapisano opisu zdjęcia ${z.plik}: ${e.message}`);
   }
   if (otwarte?.zdjecia[otwarte.i] !== z) return;
   $("nazwa").textContent = z.nazwa;
-  $("tekst").textContent = z.tekst;
-  $("tekst").hidden = D.edycja || !z.tekst;
-  $("zapisano").textContent = wynik;
+  pokazStanOpisu(z, wynik);
+}
+
+/** Odświeża dane z serwera, a niezapisane opisy przenosi przez odświeżenie. */
+function przeladuj() {
+  const teraz = otwarte?.zdjecia[otwarte.i];
+  if (teraz) {
+    const [pola, znane] = [opisZPol(), teraz.szkic ?? zapisanyOpis(teraz)];
+    if (pola.nazwa !== znane.nazwa || pola.tekst !== znane.tekst) teraz.szkic = pola; // jeszcze w polu
+  }
+  const szkice = D.zdjecia.filter((z) => z.szkic).map(({ id, kat, pod, plik, szkic }) => ({ id, kat, pod, plik, ...szkic }));
+  try {
+    if (szkice.length) sessionStorage.setItem("szkice", JSON.stringify(szkice));
+  } catch {
+    komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
+    return;
+  }
+  location.reload();
+}
+
+/** Po ponownym skanie zdjęcie może mieć nowe id, wtedy poznajemy je po miejscu w folderach. */
+function przywrocSzkice() {
+  let szkice = [];
+  try {
+    szkice = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
+    sessionStorage.removeItem("szkice");
+  } catch {}
+  const zgubione = [];
+  let pierwsze = null;
+  for (const { id, kat, pod, plik, nazwa, tekst } of szkice) {
+    const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.kat === kat && x.pod === pod && x.plik === plik);
+    if (z?.lat == null) {
+      zgubione.push(`${plik}: ${[nazwa, tekst].filter(Boolean).join(", ")}`);
+      continue;
+    }
+    z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
+    pierwsze ??= z;
+  }
+  if (pierwsze) otworz(pierwsze);
+  if (zgubione.length) komunikat(`Tych zdjęć nie ma już na mapie, opis nie został zapisany. ${zgubione.join("; ")}`);
 }
 
 // ---- Start -------------------------------------------------------------------------------------
@@ -408,8 +482,10 @@ addEventListener("keydown", (e) => {
   if (e.key === "ArrowRight") przesun(1);
 });
 uruchomUchwyt();
-if (pamiec() > 0) ustawWysokosc(pamiec(), false);
+if (pamiec() > 0) wysokosc = pamiec();
 rysujPanel();
+if (wysokosc !== null) ograniczWysokosc(wysokosc);
+if (D.edycja) przywrocSzkice();
 
 const parametry = new URLSearchParams({ callback: "startMapy", language: "pl", region: "PL", loading: "async" });
 if (D.klucz) parametry.set("key", D.klucz);
