@@ -1,4 +1,4 @@
-:root { color-scheme: dark; --tlo: #1b1b1b; --linia: #3a3a3a; --tekst: #f1f1f1; --cichy: #b4b4b4; --akcent: #8ab4f8; }
+:root { color-scheme: dark; --tlo: #1b1b1b; --linia: #3a3a3a; --tekst: #f1f1f1; --cichy: #b4b4b4; --akcent: #8ab4f8; --karta: 42dvh; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: flex; background: var(--tlo); color: var(--tekst); font: 16px/1.4 system-ui, sans-serif; }
@@ -31,10 +31,14 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 main { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
 #mapa { flex: 1; min-height: 0; background: #dfe5df; }
 #komunikat { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000d; max-width: 90%; }
-#karta { flex: none; height: 42dvh; display: flex; gap: 16px; padding: 12px; position: relative; border-top: 1px solid var(--linia); }
+#karta { flex: none; height: var(--karta); display: flex; gap: 16px; padding: 12px; position: relative; border-top: 1px solid var(--linia); }
+/* Szerszy niż widoczna kreska, żeby dało się go złapać palcem. */
+#uchwyt { position: absolute; z-index: 1; left: 0; right: 0; top: -9px; height: 18px; cursor: ns-resize; touch-action: none; }
+#uchwyt::before { content: ""; position: absolute; left: 50%; top: 6px; width: 64px; height: 6px; margin-left: -32px; border-radius: 3px; background: #8a8a8a; box-shadow: 0 0 0 2px var(--tlo); }
+#uchwyt:hover::before, #uchwyt.ciagnie::before { background: var(--akcent); }
 #pelne { flex: 0 1 auto; min-width: 0; }
 /* Wysokość wprost z okna: opis stoi wtedy tuż przy zdjęciu, także na bardzo szerokim ekranie. */
-#foto { display: block; height: calc(42dvh - 25px); max-width: 100%; object-fit: contain; border-radius: 8px; }
+#foto { display: block; height: calc(var(--karta) - 25px); max-width: 100%; object-fit: contain; border-radius: 8px; }
 #opis { flex: 1 1 240px; min-width: 210px; max-width: 480px; overflow-y: auto; padding-right: 4px; }
 #nazwa { padding-right: 40px; }
 #opis #tekst { color: var(--tekst); white-space: pre-line; overflow-wrap: anywhere; }
@@ -53,7 +57,8 @@ main { flex: 1; min-width: 0; position: relative; display: flex; flex-direction:
 }
 /* Dopiero na telefonie trzymanym pionowo opis nie mieści się obok zdjęcia. */
 @media (max-width: 520px) {
-  #karta { height: auto; max-height: 60dvh; flex-direction: column; gap: 8px; }
-  #foto { height: auto; max-height: 26dvh; margin: 0 auto; }
-  #opis { flex: 0 1 auto; max-width: none; }
+  :root { --karta: 46dvh; }
+  #karta { flex-direction: column; gap: 8px; }
+  #foto { height: calc(var(--karta) * .5); margin: 0 auto; }
+  #opis { flex: 1 1 0; min-height: 0; max-width: none; }
 }

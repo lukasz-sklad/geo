@@ -202,6 +202,67 @@ function przesun(o) {
   otworz(otwarte.zdjecia[(otwarte.i + o + n) % n]);
 }
 
+// Wysokość karty w procentach okna. Zapamiętana w tej przeglądarce, osobno dla każdego oglądającego.
+function ustawWysokosc(procent, zapamietaj) {
+  const okno = document.documentElement.clientHeight;
+  const najwiecej = Math.min(80, (100 * ($("mapa").parentElement.clientHeight - 110)) / okno); // mapa nie znika
+  const p = Math.round(Math.max(20, Math.min(najwiecej, procent)) * 10) / 10;
+  document.documentElement.style.setProperty("--karta", `${p}dvh`);
+  $("uchwyt").setAttribute("aria-valuenow", Math.round(p));
+  if (zapamietaj) pamiec(p);
+}
+
+/** Przeglądarka może blokować pamięć strony; wtedy wielkość po prostu wraca do domyślnej. */
+function pamiec(p) {
+  try {
+    if (p === undefined) return parseFloat(localStorage.getItem("wysokosc"));
+    p === null ? localStorage.removeItem("wysokosc") : localStorage.setItem("wysokosc", p);
+  } catch {}
+}
+
+const wysokoscKarty = () => (100 * $("karta").offsetHeight) / document.documentElement.clientHeight;
+
+function poZmianieWysokosci() {
+  if (mapa && otwarte) mapa.panTo(otwarte.zdjecia[otwarte.i]);
+}
+
+function uruchomUchwyt() {
+  const u = $("uchwyt");
+  let start = null;
+  // Rosnąca karta wsuwa zdjęcie pod miejsce kliknięcia i przeglądarka zaczęłaby przeciągać zdjęcie.
+  u.addEventListener("mousedown", (e) => e.preventDefault());
+  u.addEventListener("pointerdown", (e) => {
+    start = { y: e.clientY, wys: wysokoscKarty() };
+    u.setPointerCapture(e.pointerId);
+    u.classList.add("ciagnie");
+  });
+  u.addEventListener("pointermove", (e) => {
+    if (start) ustawWysokosc(start.wys + (100 * (start.y - e.clientY)) / document.documentElement.clientHeight, false);
+  });
+  const koniec = (e) => {
+    if (!start) return;
+    if (e.clientY !== start.y || e.type === "pointercancel") pamiec(Math.round(wysokoscKarty() * 10) / 10);
+    start = null;
+    u.classList.remove("ciagnie");
+    poZmianieWysokosci();
+  };
+  u.addEventListener("pointerup", koniec);
+  u.addEventListener("pointercancel", koniec);
+  u.addEventListener("dblclick", () => {
+    document.documentElement.style.removeProperty("--karta");
+    u.removeAttribute("aria-valuenow");
+    pamiec(null);
+    poZmianieWysokosci();
+  });
+  u.addEventListener("keydown", (e) => {
+    const o = { ArrowUp: 4, ArrowDown: -4 }[e.key];
+    if (!o) return;
+    e.preventDefault();
+    ustawWysokosc(wysokoscKarty() + o, true);
+    poZmianieWysokosci();
+  });
+}
+
 // ---- Edytor (tylko z „geo-mapa edytuj”) --------------------------------------------------------
 
 function bezPozycji() {
@@ -346,6 +407,8 @@ addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft") przesun(-1);
   if (e.key === "ArrowRight") przesun(1);
 });
+uruchomUchwyt();
+if (pamiec() > 0) ustawWysokosc(pamiec(), false);
 rysujPanel();
 
 const parametry = new URLSearchParams({ callback: "startMapy", language: "pl", region: "PL", loading: "async" });
