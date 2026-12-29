@@ -25,7 +25,13 @@
     <div id="opis">
       <h2 id="nazwa"></h2>
       <p id="kat"></p>
+      <p id="tekst"></p>
       <p id="wsp"></p>
+      <form id="edycja" hidden>
+        <label>Nazwa <input id="e-nazwa" maxlength="120"></label>
+        <label>Tekst <textarea id="e-tekst" maxlength="2000" rows="3"></textarea></label>
+        <span id="zapisano" role="status"></span>
+      </form>
       <p id="akcje">
         <a id="google" target="_blank" rel="noopener">Otwórz w Mapach Google</a>
         <button id="cofnij" type="button" hidden>Usuń ręczną pozycję</button>

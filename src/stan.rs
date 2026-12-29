@@ -44,13 +44,18 @@ impl Zdjecie {
     }
 }
 
-/// Pozycja ustawiona ręcznie. Zostaje także wtedy, gdy zdjęcia chwilowo nie ma w folderze.
+/// To, co użytkownik wpisał sam: pozycja, nazwa i tekst. Zostaje także wtedy, gdy zdjęcia chwilowo nie ma w folderze.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Reczna {
     pub id: String,
     pub sciezka: String,
     pub czas: Option<String>,
-    pub punkt: Punkt,
+    pub punkt: Option<Punkt>,
+    /// Pusta: pokazujemy nazwę pliku.
+    #[serde(default)]
+    pub nazwa: String,
+    #[serde(default)]
+    pub tekst: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -72,18 +77,46 @@ impl Stan {
     }
 
     pub fn reczna(&self, z: &Zdjecie) -> Option<Punkt> {
-        self.reczne.iter().find(|r| r.id == z.id).or_else(|| self.reczne.iter().find(|r| pasuje_po_eksporcie(r, z))).map(|r| r.punkt)
+        self.wpis(z)?.punkt
+    }
+
+    pub fn wpis(&self, z: &Zdjecie) -> Option<&Reczna> {
+        self.reczne.iter().find(|r| r.id == z.id).or_else(|| self.reczne.iter().find(|r| pasuje_po_eksporcie(r, z)))
     }
 
     /// `None` cofa ręczną pozycję (zostaje GPS ze zdjęcia, jeśli jest).
     pub fn ustaw(&mut self, ids: &[String], punkt: Option<Punkt>) {
         for id in ids {
-            let Some(z) = self.zdjecia.iter().find(|z| &z.id == id).cloned() else { continue };
-            self.reczne.retain(|r| r.id != z.id && !pasuje_po_eksporcie(r, &z));
-            if let Some(punkt) = punkt {
-                self.reczne.push(Reczna { id: z.id, sciezka: z.sciezka, czas: z.czas, punkt });
-            }
+            self.zmien(id, |r| r.punkt = punkt);
         }
+    }
+
+    pub fn opisz(&mut self, id: &str, nazwa: &str, tekst: &str) {
+        self.zmien(id, |r| {
+            r.nazwa = nazwa.trim().into();
+            r.tekst = tekst.trim().into();
+        });
+    }
+
+    fn zmien(&mut self, id: &str, zmiana: impl FnOnce(&mut Reczna)) {
+        let Some(z) = self.zdjecia.iter().find(|z| z.id == id).cloned() else { return };
+        let stary = self.wpis(&z).cloned();
+        self.reczne.retain(|r| r.id != z.id && !pasuje_po_eksporcie(r, &z));
+        let (nazwa, tekst) = stary.as_ref().map_or_else(Default::default, |r| (r.nazwa.clone(), r.tekst.clone()));
+        let mut r = Reczna { id: z.id, sciezka: z.sciezka, czas: z.czas, punkt: stary.and_then(|r| r.punkt), nazwa, tekst };
+        zmiana(&mut r);
+        if r.punkt.is_some() || !r.nazwa.is_empty() || !r.tekst.is_empty() {
+            self.reczne.push(r);
+        }
+    }
+
+    /// Nazwa do pokazania: wpisana albo nazwa pliku.
+    pub fn nazwa<'a>(&'a self, z: &'a Zdjecie) -> &'a str {
+        self.wpis(z).map(|r| r.nazwa.as_str()).filter(|n| !n.is_empty()).unwrap_or_else(|| z.nazwa())
+    }
+
+    pub fn tekst(&self, z: &Zdjecie) -> &str {
+        self.wpis(z).map_or("", |r| &r.tekst)
     }
 
     /// Po skanie ręczne pozycje dostają bieżące `id` i ścieżkę, żeby przetrwały kolejne przeniesienie albo eksport.
@@ -209,6 +242,23 @@ mod tests {
             assert_eq!(s.pozycja(&s.zdjecia[0]), p, "{id} {sciezka}");
         }
         assert_eq!(s.reczne.len(), 1);
+    }
+
+    #[test]
+    fn opis_i_pozycja_nie_kasuja_sie_nawzajem() {
+        let p = Punkt::poprawny(52.0, 21.0);
+        let zd = z("1", "A/a.jpg", "t");
+        let mut s = Stan { zdjecia: vec![zd.clone()], ..Default::default() };
+        s.ustaw(&["1".into()], p);
+        s.opisz("1", " Ławka ", "Przy wejściu");
+        assert_eq!((s.pozycja(&zd), s.nazwa(&zd), s.tekst(&zd)), (p, "Ławka", "Przy wejściu"));
+        s.ustaw(&["1".into()], None);
+        assert_eq!((s.reczna(&zd), s.nazwa(&zd)), (None, "Ławka"));
+        s.opisz("1", "", "");
+        assert_eq!((s.nazwa(&zd), s.reczne.len()), ("a.jpg", 0));
+        // Pliki sprzed dodania nazwy i tekstu wczytują się bez zmian.
+        let stary: Reczna = serde_json::from_str(r#"{"id":"1","sciezka":"a","czas":null,"punkt":{"lat":1.0,"lng":2.0}}"#).unwrap();
+        assert_eq!((stary.punkt, stary.nazwa), (Punkt::poprawny(1.0, 2.0), String::new()));
     }
 
     #[test]

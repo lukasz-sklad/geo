@@ -168,6 +168,15 @@ function otworz(zdjecia, i) {
   $("foto").alt = z.nazwa;
   $("pelne").href = `zdjecia/${z.id}.jpg`;
   $("nazwa").textContent = z.nazwa;
+  $("tekst").textContent = z.tekst;
+  $("tekst").hidden = D.edycja || !z.tekst;
+  $("edycja").hidden = !D.edycja;
+  if (D.edycja) {
+    $("e-nazwa").value = z.nazwa === z.plik ? "" : z.nazwa;
+    $("e-nazwa").placeholder = z.plik;
+    $("e-tekst").value = z.tekst;
+    $("zapisano").textContent = "";
+  }
   $("kat").textContent = z.pod ? `${z.kat} / ${z.pod}` : z.kat;
   $("wsp").textContent = `${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}`;
   $("google").href = `https://www.google.com/maps/search/?api=1&query=${z.lat},${z.lng}`;
@@ -269,6 +278,33 @@ async function zapisz(zdjecia, punkt) {
   rysujPinezki();
 }
 
+/** Zapis po wyjściu z pola. Zdjęcie zapamiętane od razu, bo wyjście bywa kliknięciem w następne. */
+async function zapiszOpis() {
+  if (!otwarte) return;
+  const z = otwarte.zdjecia[otwarte.i];
+  const [nazwa, tekst] = [$("e-nazwa").value.trim(), $("e-tekst").value.trim()];
+  let wynik = "Zapisano";
+  try {
+    const o = await fetch("api/opis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: z.id, nazwa, tekst }),
+    });
+    if (!o.ok) throw new Error(await o.text());
+    const { bladStrony } = await o.json();
+    if (bladStrony) wynik = `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`;
+    Object.assign(z, { nazwa: nazwa || z.plik, tekst });
+  } catch (e) {
+    wynik = `Nie zapisano: ${e.message}`;
+    komunikat(`Nie zapisano opisu zdjęcia ${z.plik}: ${e.message}`);
+  }
+  if (otwarte?.zdjecia[otwarte.i] !== z) return;
+  $("nazwa").textContent = z.nazwa;
+  $("tekst").textContent = z.tekst;
+  $("tekst").hidden = D.edycja || !z.tekst;
+  $("zapisano").textContent = wynik;
+}
+
 // ---- Start -------------------------------------------------------------------------------------
 
 window.startMapy = () => {
@@ -292,11 +328,17 @@ window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź k
 D.zdjecia.sort((a, b) => porownaj(a.nazwa, b.nazwa));
 document.title = D.tytul;
 $("tytul").textContent = D.tytul;
+$("edycja").addEventListener("change", zapiszOpis);
+$("edycja").addEventListener("submit", (e) => {
+  e.preventDefault();
+  zapiszOpis();
+});
 $("zamknij").addEventListener("click", zamknij);
 $("poprz").addEventListener("click", () => przesun(-1));
 $("nast").addEventListener("click", () => przesun(1));
 $("cofnij").addEventListener("click", () => zapisz([otwarte.zdjecia[otwarte.i]], null));
 addEventListener("keydown", (e) => {
+  if (e.target.closest?.("input, textarea")) return; // strzałki w polu przesuwają kursor
   if (e.key === "Escape") zamknij();
   if (e.key === "ArrowLeft") przesun(-1);
   if (e.key === "ArrowRight") przesun(1);

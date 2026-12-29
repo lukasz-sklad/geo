@@ -25,11 +25,12 @@ pub fn dane_js(s: &Stan, u: &Ustawienia, edycja: bool) -> String {
         .filter(|(_, p)| edycja || p.is_some())
         .map(|(z, p)| {
             let mut d = json!({
-                "id": z.id, "nazwa": z.nazwa(), "kat": z.kategoria, "pod": z.podkategoria, "czas": z.czas,
+                "id": z.id, "nazwa": s.nazwa(z), "tekst": s.tekst(z), "kat": z.kategoria, "pod": z.podkategoria, "czas": z.czas,
                 "lat": p.map(|p| p.lat), "lng": p.map(|p| p.lng),
             });
             if edycja {
                 d["reczna"] = s.reczna(z).is_some().into();
+                d["plik"] = z.nazwa().into();
             }
             d
         })
@@ -69,7 +70,7 @@ pub fn buduj(mapa: &Path, s: &Stan) -> Result<(), String> {
 
     let eksport = mapa.join("eksport");
     fs::create_dir_all(&eksport).map_err(|e| e.to_string())?;
-    stan::zapisz_plik(&eksport.join("punkty.csv"), csv(&na_mapie, &u).as_bytes())?;
+    stan::zapisz_plik(&eksport.join("punkty.csv"), csv(&na_mapie, &u, s).as_bytes())?;
     stan::zapisz_plik(&eksport.join("mapa.kml"), kml(&na_mapie, &u, s).as_bytes())?;
     let bez: String = s.zdjecia.iter().filter(|z| s.pozycja(z).is_none()).map(|z| format!("{}\n", pole(&z.sciezka))).collect();
     stan::zapisz_plik(&eksport.join("bez_pozycji.csv"), format!("Plik\n{bez}").as_bytes())
@@ -88,12 +89,13 @@ fn pole(t: &str) -> String {
     format!("\"{}\"", t.replace('"', "\"\""))
 }
 
-fn csv(z: &[(&Zdjecie, Punkt)], u: &Ustawienia) -> String {
-    let mut t = String::from("Nazwa,Kategoria,Podkategoria,Szerokosc,Dlugosc,Data,Zdjecie\n");
+fn csv(z: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
+    let mut t = String::from("Nazwa,Tekst,Kategoria,Podkategoria,Szerokosc,Dlugosc,Data,Zdjecie\n");
     for (z, p) in z {
         t += &format!(
-            "{},{},{},{},{},{},{}\n",
-            pole(z.nazwa()),
+            "{},{},{},{},{},{},{},{}\n",
+            pole(s.nazwa(z)),
+            pole(s.tekst(z)),
             pole(&z.kategoria),
             pole(&z.podkategoria),
             p.lat,
@@ -129,10 +131,12 @@ fn kml(lista: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
         t += &format!("<Folder><name>{}</name>\n", xml(g.trim_end_matches('/')));
         for (z, p) in w_grupie {
             let foto = adres(u, "miniatury", z);
-            let opis = if foto.is_empty() { String::new() } else { xml(&format!("<img src=\"{foto}\">")) };
+            // Opis w KML to HTML zapisany w XML, dlatego tekst jest zabezpieczony dwa razy.
+            let tekst = xml(s.tekst(z)).replace('\n', "<br>");
+            let opis = if foto.is_empty() { xml(&tekst) } else { xml(&format!("<img src=\"{foto}\"><br>{tekst}")) };
             t += &format!(
                 "<Placemark><name>{}</name><description>{opis}</description><styleUrl>#g{i}</styleUrl><Point><coordinates>{},{}</coordinates></Point></Placemark>\n",
-                xml(z.nazwa()), p.lng, p.lat
+                xml(s.nazwa(z)), p.lng, p.lat
             );
         }
         t += "</Folder>\n";

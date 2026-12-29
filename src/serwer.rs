@@ -1,6 +1,6 @@
 //! Edytor pozycji: strona mapy z zapisem, dostępna tylko z tego komputera.
 
-use crate::stan::{self, Punkt};
+use crate::stan::{self, Punkt, Stan};
 use crate::strona;
 use serde::Deserialize;
 use std::fs;
@@ -15,6 +15,13 @@ struct Zmiana {
     ids: Vec<String>,
     lat: Option<f64>,
     lng: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Opis {
+    id: String,
+    nazwa: String,
+    tekst: String,
 }
 
 type Odpowiedz = (u16, &'static str, Vec<u8>);
@@ -52,6 +59,20 @@ fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
     r.headers().iter().find(|h| h.field.equiv(n)).map(|h| h.value.as_str())
 }
 
+/// Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
+fn zmien(mapa: &Path, ids: &[String], zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
+    let _blokada = stan::zablokuj(mapa)?;
+    let mut s = stan::wczytaj(mapa)?;
+    if !ids.iter().all(|id| s.zdjecia.iter().any(|x| &x.id == id)) {
+        return Ok((409, "text/plain; charset=utf-8", "Zdjęcia zmieniły się od otwarcia edytora".into()));
+    }
+    zmiana(&mut s);
+    stan::zapisz(mapa, &s)?;
+    // Zmiana jest już zapisana, więc błąd strony zgłaszamy osobno.
+    let blad = strona::buduj(mapa, &s).err();
+    Ok((200, "application/json", serde_json::json!({ "bladStrony": blad }).to_string().into_bytes()))
+}
+
 fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> {
     let tekst = |kod, t: &str| Ok((kod, "text/plain; charset=utf-8", t.as_bytes().to_vec()));
     // Host i Origin: obca strona otwarta w przeglądarce nie odczyta ani nie zmieni mapy.
@@ -66,7 +87,7 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
     }
     let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
     match (r.method(), sciezka.as_str()) {
-        (Method::Post, "/api/pozycje") => {
+        (Method::Post, adres @ ("/api/pozycje" | "/api/opis")) => {
             if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
                 return tekst(403, "Obca strona");
             }
@@ -75,23 +96,20 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
             if t.len() as u64 > MAKS_TRESC {
                 return tekst(413, "Za dużo danych");
             }
+            if adres == "/api/opis" {
+                let Ok(o) = serde_json::from_slice::<Opis>(&t) else { return tekst(400, "Złe dane") };
+                if o.nazwa.chars().count() > 120 || o.tekst.chars().count() > 2000 {
+                    return tekst(400, "Za długa nazwa albo tekst");
+                }
+                return zmien(mapa, std::slice::from_ref(&o.id), |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
+            }
             let Ok(z) = serde_json::from_slice::<Zmiana>(&t) else { return tekst(400, "Złe dane") };
             let punkt = match (z.lat, z.lng) {
                 (None, None) => None,
                 (Some(a), Some(b)) if Punkt::poprawny(a, b).is_some() => Punkt::poprawny(a, b),
                 _ => return tekst(400, "Złe współrzędne"),
             };
-            // Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
-            let _blokada = stan::zablokuj(mapa)?;
-            let mut s = stan::wczytaj(mapa)?;
-            if !z.ids.iter().all(|id| s.zdjecia.iter().any(|x| &x.id == id)) {
-                return tekst(409, "Zdjęcia zmieniły się od otwarcia edytora");
-            }
-            s.ustaw(&z.ids, punkt);
-            stan::zapisz(mapa, &s)?;
-            // Pozycja jest już zapisana, więc błąd strony zgłaszamy osobno.
-            let blad = strona::buduj(mapa, &s).err();
-            Ok((200, "application/json", serde_json::json!({ "bladStrony": blad }).to_string().into_bytes()))
+            zmien(mapa, &z.ids, |s| s.ustaw(&z.ids, punkt))
         }
         (Method::Get, "/dane.js") => {
             let js = strona::dane_js(&stan::wczytaj(mapa)?, &stan::ustawienia(mapa)?, true);

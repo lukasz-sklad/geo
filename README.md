@@ -23,6 +23,11 @@ W `mapy/<nazwa>`:
 | `eksport/` | `punkty.csv` i `mapa.kml` do Moich Map Google, `bez_pozycji.csv` |
 | `obrazy/` | zmniejszone zdjęcia bez EXIF, odtwarzane przez `skanuj` |
 
+## Nazwa i tekst zdjęcia
+
+W edytorze kliknij pinezkę albo miniaturę zdjęcia, które jest już na mapie. Pod zdjęciem wpisujesz nazwę i tekst;
+zapisują się po wyjściu z pola. Bez nazwy widać nazwę pliku.
+
 ## Mac
 
 Rozpakuj `Geo-mapa-mac.zip` i kliknij dwukrotnie `Geo-mapa.command`. Wybierasz folder ze zdjęciami, a program robi mapę
