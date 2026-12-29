@@ -16,7 +16,7 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 .wiersz svg { width: 18px; height: 24px; flex: none; }
 .glowna { font-weight: 600; }
 .pod { padding-left: 14px; }
-.rozwin { flex: none; min-width: 44px; padding: 4px 6px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
+.rozwin { flex: none; white-space: nowrap; min-width: 44px; padding: 4px 6px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
 .rozwin::after { content: " ▸"; }
 .rozwin[aria-expanded="true"]::after { content: " ▾"; }
 .rozwin:hover { background: #2c2c2c; }
@@ -24,8 +24,9 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 .mini { padding: 0; border-radius: 6px; overflow: hidden; aspect-ratio: 1; border: 3px solid transparent; }
 .mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .mini[aria-pressed="true"] { border-color: var(--akcent); }
+#do-ustawienia h3 { grid-column: 1 / -1; font-size: .9375rem; margin: 8px 0 0; overflow-wrap: anywhere; }
 #bez-pozycji { border-top: 1px solid var(--linia); padding-top: 12px; }
-#podpowiedz { color: var(--cichy); font-size: .875rem; margin: 6px 0; }
+.pusto, #podpowiedz { color: var(--cichy); font-size: .875rem; margin: 6px 0; }
 
 main { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
 #mapa { flex: 1; min-height: 0; background: #dfe5df; }

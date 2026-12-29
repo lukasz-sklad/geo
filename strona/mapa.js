@@ -60,9 +60,11 @@ function przelacznik(grupy, nazwa, ikona) {
   return l;
 }
 
-function wierszGrupy(g, nazwa, zdjecia, klasa) {
-  const b = el("button", { type: "button", className: "rozwin", textContent: zdjecia.length });
-  b.setAttribute("aria-label", `${nazwa}: pokaż zdjęcia (${zdjecia.length})`);
+function wierszGrupy(g, nazwa, wszystkie, klasa) {
+  const zdjecia = wszystkie.filter((z) => z.lat != null);
+  const ile = zdjecia.length === wszystkie.length ? `${zdjecia.length}` : `${zdjecia.length} z ${wszystkie.length}`;
+  const b = el("button", { type: "button", className: "rozwin", textContent: ile });
+  b.setAttribute("aria-label", `${nazwa}: pokaż zdjęcia na mapie (${ile})`);
   b.setAttribute("aria-expanded", rozwiniete.has(g));
   b.addEventListener("click", () => {
     rozwiniete.has(g) ? rozwiniete.delete(g) : rozwiniete.add(g);
@@ -70,15 +72,19 @@ function wierszGrupy(g, nazwa, zdjecia, klasa) {
   });
   const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b)];
   if (rozwiniete.has(g)) {
-    w.push(el("div", { className: "siatka" }, ...zdjecia.map((z) => miniatura(z, () => pokazNaMapie(z)))));
+    w.push(
+      zdjecia.length
+        ? el("div", { className: "siatka" }, ...zdjecia.map((z) => miniatura(z, () => pokazNaMapie(z))))
+        : el("p", { className: "pusto", textContent: "Żadne zdjęcie nie ma jeszcze pozycji. Ustawisz je niżej." }),
+    );
   }
   return w;
 }
 
 function rysujPanel() {
   const drzewo = new Map();
+  // W edytorze widać wszystkie foldery, także te bez żadnej pozycji. Publiczna strona ma tylko zdjęcia z pozycją.
   for (const z of D.zdjecia) {
-    if (z.lat == null) continue;
     if (!drzewo.has(z.kat)) drzewo.set(z.kat, new Map());
     const pod = drzewo.get(z.kat);
     if (!pod.has(z.pod)) pod.set(z.pod, []);
@@ -199,8 +205,9 @@ function rysujBezPozycji() {
   $("podpowiedz").textContent = wybrane.size
     ? `Zaznaczone: ${wybrane.size}. Kliknij miejsce na mapie.`
     : "Zaznacz zdjęcia (Shift zaznacza zakres), a potem kliknij miejsce na mapie.";
+  let folder = null;
   $("do-ustawienia").replaceChildren(
-    ...lista.map((z, i) => {
+    ...lista.flatMap((z, i) => {
       const b = miniatura(z, (e) => {
         const od = lista.findIndex((x) => x.id === ostatnioWybrane);
         if (e.shiftKey && od >= 0) {
@@ -212,14 +219,18 @@ function rysujBezPozycji() {
         odswiezWybor(lista);
       });
       b.setAttribute("aria-pressed", wybrane.has(z.id));
-      return b;
+      const g = grupaZdjecia(z);
+      if (g === folder) return [b];
+      folder = g;
+      const ile = lista.filter((x) => grupaZdjecia(x) === g).length;
+      return [el("h3", { textContent: `${z.pod ? `${z.kat} / ${z.pod}` : z.kat} (${ile})` }), b];
     }),
   );
 }
 
 /** Bez przebudowy listy, żeby nie gubić przewinięcia i fokusu. */
 function odswiezWybor(lista) {
-  [...$("do-ustawienia").children].forEach((b, i) => b.setAttribute("aria-pressed", wybrane.has(lista[i].id)));
+  $("do-ustawienia").querySelectorAll(".mini").forEach((b, i) => b.setAttribute("aria-pressed", wybrane.has(lista[i].id)));
   $("podpowiedz").textContent = wybrane.size
     ? `Zaznaczone: ${wybrane.size}. Kliknij miejsce na mapie.`
     : "Zaznacz zdjęcia (Shift zaznacza zakres), a potem kliknij miejsce na mapie.";
