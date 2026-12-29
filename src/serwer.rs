@@ -19,10 +19,16 @@ struct Zmiana {
 
 type Odpowiedz = (u16, &'static str, Vec<u8>);
 
-pub fn edytuj(mapa: &Path, port: u16) -> Result<(), String> {
+pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> {
     stan::wczytaj(mapa)?;
-    let serwer = Server::http(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e}"))?;
+    let serwer =
+        Server::http(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e} – zamknij poprzedni edytor i spróbuj ponownie"))?;
     println!("Edytor: http://localhost:{port}/   (koniec: Ctrl+C)");
+    if przegladarka {
+        // Port już nasłuchuje. Gdy przeglądarka się nie otworzy, adres jest wypisany wyżej.
+        let otworz = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let _ = std::process::Command::new(otworz).arg(format!("http://localhost:{port}/")).spawn();
+    }
     for mut r in serwer.incoming_requests() {
         let (kod, typ, tresc) = obsluz(mapa, port, &mut r).unwrap_or_else(|e| {
             eprintln!("Błąd: {e}");

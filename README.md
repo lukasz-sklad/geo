@@ -4,6 +4,9 @@ Mapa Google ze zdjęć w folderach. Folder to kategoria, folder w nim to podkate
 
 ```sh
 cargo build --release
+target/release/geo-mapa <folder-zdjęć>                       # wszystko naraz: mapa w ~/Geo-mapa/<nazwa> i edytor
+
+# albo krok po kroku
 target/release/geo-mapa skanuj <folder-zdjęć> mapy/<nazwa>   # także po dołożeniu folderów
 target/release/geo-mapa edytuj mapy/<nazwa>                  # zdjęcia bez GPS: zaznacz i kliknij na mapie
 target/release/geo-mapa buduj  mapy/<nazwa>                  # po zmianie ustawienia.json
