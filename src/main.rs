@@ -1,5 +1,6 @@
 //! Mapa Google ze zdjęć w folderach. Oryginały są tylko czytane.
 
+mod dostep;
 mod serwer;
 mod skan;
 mod stan;
@@ -58,10 +59,18 @@ fn otworz(folder: &Path) -> Result<(), String> {
 /// Kto ma wspólną mapę, ten dokłada zdjęcia do niej, z dowolnego folderu.
 fn wspolna_mapa() -> Result<Option<PathBuf>, String> {
     let mapy = std::env::home_dir().ok_or("nie znam folderu domowego")?.join("Geo-mapa");
-    let Ok(foldery) = std::fs::read_dir(&mapy) else { return Ok(None) };
-    let mut wspolne: Vec<PathBuf> = foldery.flatten().map(|f| f.path()).filter(|p| wspolna::jest(p)).collect();
+    let foldery = std::fs::read_dir(&mapy).into_iter().flatten().flatten();
+    let mut wspolne: Vec<PathBuf> = foldery.map(|f| f.path()).filter(|p| wspolna::jest(p)).collect();
     match wspolne.len() {
-        0 | 1 => Ok(wspolne.pop()),
+        0 => {
+            // Nowy komputer z plikiem dostępu dołącza sam.
+            let Some(d) = dostep::znajdz()? else { return Ok(None) };
+            let mapa = mapy.join("Wspolna");
+            println!("Pobieram wspólną mapę…");
+            wspolna::dolacz(&mapa, &d.wiadro)?;
+            Ok(Some(mapa))
+        }
+        1 => Ok(wspolne.pop()),
         _ => Err(format!("w {} jest kilka wspólnych map – otwórz folder jednej z nich", mapy.display())),
     }
 }
@@ -89,16 +98,20 @@ pub fn buduj(mapa: &Path) -> Result<(), String> {
 }
 
 /// Systemowe okno wyboru folderu. `None`: anulowane albo brak programu, który je pokaże.
-fn wybierz_folder() -> Option<PathBuf> {
-    const TYTUL: &str = "Wybierz folder ze zdjęciami (podfoldery to kategorie)";
+fn wybierz_folder(wspolna: bool) -> Option<PathBuf> {
+    let tytul = if wspolna {
+        "Dodaj folder ze zdjęciami. Anuluj otwiera mapę bez dodawania"
+    } else {
+        "Wybierz folder ze zdjęciami (podfoldery to kategorie)"
+    };
     let dom = std::env::home_dir().unwrap_or_default();
-    let mac = format!("POSIX path of (choose folder with prompt \"{TYTUL}\")");
+    let mac = format!("POSIX path of (choose folder with prompt \"{tytul}\")");
     let okna: Vec<(&str, Vec<&OsStr>)> = if cfg!(target_os = "macos") {
         vec![("osascript", vec!["-e".as_ref(), mac.as_ref()])]
     } else {
         vec![
-            ("kdialog", vec!["--title".as_ref(), TYTUL.as_ref(), "--getexistingdirectory".as_ref(), dom.as_ref()]),
-            ("zenity", vec!["--file-selection".as_ref(), "--directory".as_ref(), "--title".as_ref(), TYTUL.as_ref()]),
+            ("kdialog", vec!["--title".as_ref(), tytul.as_ref(), "--getexistingdirectory".as_ref(), dom.as_ref()]),
+            ("zenity", vec!["--file-selection".as_ref(), "--directory".as_ref(), "--title".as_ref(), tytul.as_ref()]),
         ]
     };
     // Następny program tylko wtedy, gdy poprzedniego nie ma; anulowanie kończy wybór.
@@ -131,16 +144,19 @@ fn main() -> ExitCode {
         [folder] if !folder.starts_with('-') && !["skanuj", "edytuj", "buduj", "wyslij", "wspolna"].contains(&folder) => {
             otworz(Path::new(folder))
         }
-        [] => match wybierz_folder() {
-            Some(folder) => otworz(&folder),
-            None if matches!(wspolna_mapa(), Ok(Some(_))) => {
-                println!("Nie dodano zdjęć, otwieram wspólną mapę.");
-                wspolna_mapa().and_then(|m| otworz(&m.unwrap_or_default()))
-            }
-            None => {
-                eprintln!("Nie wybrano folderu.\n\n{POMOC}");
-                return ExitCode::from(2);
-            }
+        [] => match wspolna_mapa() {
+            Err(e) => Err(e),
+            Ok(wspolna) => match (wybierz_folder(wspolna.is_some()), wspolna) {
+                (Some(folder), _) => otworz(&folder),
+                (None, Some(mapa)) => {
+                    println!("Nie dodano zdjęć, otwieram wspólną mapę.");
+                    otworz(&mapa)
+                }
+                (None, None) => {
+                    eprintln!("Nie wybrano folderu.\n\n{POMOC}");
+                    return ExitCode::from(2);
+                }
+            },
         },
         _ => {
             eprintln!("{POMOC}");

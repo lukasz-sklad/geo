@@ -3,6 +3,7 @@
 //! W wiadrze leży `mapa.json` i zmniejszone zdjęcia. Każdy komputer pamięta ostatnio uzgodnioną wersję (`baza`), więc
 //! wiadomo, kto co zmienił, i zmiany dają się połączyć. Zapis udaje się tylko wtedy, gdy nikt inny nie zapisał w międzyczasie.
 
+use crate::dostep;
 use crate::skan::{obraz, WERSJE};
 use crate::stan::{self, Reczna, Stan, Ustawienia, Zdjecie};
 use crate::strona;
@@ -166,7 +167,7 @@ pub struct Wiadro {
     ostatnie: Mutex<Option<(String, Dane)>>,
 }
 
-fn token_gcloud() -> Token {
+fn token_google(klient: ureq::Agent) -> Token {
     let pamiec: Mutex<Option<String>> = Mutex::new(None);
     Box::new(move |nowy| {
         let mut p = pamiec.lock().map_err(|e| e.to_string())?;
@@ -174,23 +175,33 @@ fn token_gcloud() -> Token {
             *p = None;
         }
         if p.is_none() {
-            let w = Command::new("gcloud")
-                .args(["auth", "print-access-token"])
-                .output()
-                .map_err(|_| "ten komputer nie ma jeszcze dostępu do wspólnej mapy (brak programu gcloud)")?;
-            if !w.status.success() {
-                return Err("zaloguj się do wspólnej mapy: gcloud auth login".into());
-            }
-            *p = Some(String::from_utf8_lossy(&w.stdout).trim().to_string());
+            *p = Some(match dostep::znajdz()? {
+                Some(d) => d.token(&klient)?,
+                None => token_gcloud()?,
+            });
         }
         Ok(p.clone().unwrap_or_default())
     })
 }
 
+fn token_gcloud() -> Result<String, String> {
+    let w = Command::new("gcloud")
+        .args(["auth", "print-access-token"])
+        .output()
+        .map_err(|_| "ten komputer nie ma jeszcze dostępu do wspólnej mapy – połóż plik dostep.json obok programu")?;
+    if !w.status.success() {
+        return Err("zaloguj się do wspólnej mapy: gcloud auth login".into());
+    }
+    Ok(String::from_utf8_lossy(&w.stdout).trim().to_string())
+}
+
+fn klient() -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(120))).build().into()
+}
+
 impl Wiadro {
     fn nowe(adres: &str, nazwa: &str, token: Token) -> Self {
-        let ustawienia = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(120)));
-        Wiadro { adres: adres.into(), nazwa: nazwa.into(), klient: ustawienia.build().into(), token, ostatnie: Mutex::new(None) }
+        Wiadro { adres: adres.into(), nazwa: nazwa.into(), klient: klient(), token, ostatnie: Mutex::new(None) }
     }
 
     /// Kod odpowiedzi, numer wersji pliku i treść.
@@ -257,7 +268,7 @@ impl Wiadro {
 }
 
 pub fn wiadro(mapa: &Path) -> Result<Wiadro, String> {
-    Ok(Wiadro::nowe("https://storage.googleapis.com", &wczytaj(mapa)?.wiadro, token_gcloud()))
+    Ok(Wiadro::nowe("https://storage.googleapis.com", &wczytaj(mapa)?.wiadro, token_google(klient())))
 }
 
 // ---- Synchronizacja ----------------------------------------------------------------------------
@@ -335,7 +346,7 @@ pub fn dolacz(mapa: &Path, nazwa: &str) -> Result<(), String> {
     if nazwa.len() < 3 || !nazwa.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)) {
         return Err(format!("zła nazwa wspólnej mapy: {nazwa}"));
     }
-    dolacz_do(mapa, &Wiadro::nowe("https://storage.googleapis.com", nazwa, token_gcloud()))
+    dolacz_do(mapa, &Wiadro::nowe("https://storage.googleapis.com", nazwa, token_google(klient())))
 }
 
 fn dolacz_do(mapa: &Path, w: &Wiadro) -> Result<(), String> {

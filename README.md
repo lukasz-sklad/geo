@@ -52,7 +52,9 @@ a oryginały zostają u osoby, która je dodała.
 2. Komputer z mapą: `geo-mapa wspolna <wiadro> <folder-mapy>`.
 3. Każdy następny: `geo-mapa wspolna <wiadro>`. Pobiera zdjęcia, pozycje, opisy i ustawienia do `~/Geo-mapa/Wspolna`.
 
-Dostęp daje na razie `gcloud auth login` na koncie z prawem zapisu do wiadra. Edytor synchronizuje się po każdej zmianie
+Dostęp daje plik `dostep.json` obok programu albo w `~/Geo-mapa/dostep/`: klucz konta technicznego z rolą
+`roles/storage.objectUser` tylko na tym wiadrze i polem `wiadro` z jego nazwą. Nowy komputer z takim plikiem sam dołącza
+do mapy. Bez pliku program używa `gcloud auth login`. Pliku nie wolno udostępniać ani dodawać do repozytorium. Edytor synchronizuje się po każdej zmianie
 i co 20 sekund. Ten sam plik dodany przez dwie osoby trafia na mapę raz, podobne zdjęcia pokazuje „Możliwe powtórki”.
 Gdy obie osoby zmienią to samo pole tego samego zdjęcia, zostaje późniejsza zmiana. Zniknięcie pliku z dysku niczego
 nie usuwa ze wspólnej mapy, robi to dopiero „Usuń zdjęcie z mapy” i można to cofnąć.
