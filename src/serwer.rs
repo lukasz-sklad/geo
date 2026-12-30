@@ -1,11 +1,14 @@
 //! Edytor pozycji: strona mapy z zapisem, dostępna tylko z tego komputera.
 
 use crate::stan::{self, Punkt, Stan};
-use crate::strona;
+use crate::{strona, wspolna};
 use serde::Deserialize;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const MAKS_TRESC: u64 = 1024 * 1024;
@@ -24,12 +27,66 @@ struct Opis {
     tekst: String,
 }
 
+#[derive(Deserialize)]
+struct Usun {
+    ids: Vec<String>,
+    /// `false` przywraca.
+    usun: bool,
+}
+
+/// Wynik ostatniej synchronizacji, pokazywany w edytorze.
+#[derive(Default, Clone, serde::Serialize)]
+struct Synchro {
+    blad: Option<String>,
+    /// Rośnie, gdy z internetu przyszły zmiany; strona porównuje go z numerem, z którym się wczytała.
+    zmiany: u64,
+}
+
+struct Edytor<'a> {
+    mapa: &'a Path,
+    port: u16,
+    synchro: Arc<Mutex<Synchro>>,
+    /// Budzi synchronizację po zapisie. `None`: mapa tylko na tym komputerze.
+    budzik: Option<Sender<()>>,
+}
+
+/// Od razu, potem po każdym zapisie i co 20 s, żeby zobaczyć zmiany drugiej osoby.
+fn uruchom_synchronizacje(mapa: &Path, synchro: Arc<Mutex<Synchro>>) -> Result<Sender<()>, String> {
+    let (budzik, sygnal) = channel();
+    let (mapa, wiadro) = (mapa.to_path_buf(), wspolna::wiadro(mapa)?);
+    println!("Łączę ze wspólną mapą…");
+    let raz = move || {
+        let w = wspolna::synchronizuj(&mapa, &wiadro);
+        let mut s = synchro.lock().unwrap_or_else(|e| e.into_inner());
+        s.zmiany += u64::from(matches!(w, Ok(true)));
+        let blad = w.err();
+        if blad != s.blad {
+            println!("{}", blad.as_ref().map_or("Wspólna mapa: połączono.".into(), |b| format!("Wspólna mapa: {b}")));
+        }
+        s.blad = blad;
+    };
+    raz();
+    std::thread::spawn(move || loop {
+        match sygnal.recv_timeout(Duration::from_secs(20)) {
+            // Chwila na kolejne kliknięcia, żeby nie wysyłać każdego osobno.
+            Ok(()) => while sygnal.recv_timeout(Duration::from_millis(1500)).is_ok() {},
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        raz();
+    });
+    Ok(budzik)
+}
+
 type Odpowiedz = (u16, &'static str, Vec<u8>);
 
 pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> {
     stan::wczytaj(mapa)?;
     let serwer =
         Server::http(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e} – zamknij poprzedni edytor i spróbuj ponownie"))?;
+    let synchro = Arc::default();
+    let budzik = wspolna::jest(mapa).then(|| uruchom_synchronizacje(mapa, Arc::clone(&synchro))).transpose()?;
+    let edytor = Edytor { mapa, port, synchro, budzik };
     println!("Edytor: http://localhost:{port}/   (koniec: Ctrl+C)");
     if przegladarka {
         // Port już nasłuchuje. Gdy przeglądarka się nie otworzy, adres jest wypisany wyżej.
@@ -37,7 +94,7 @@ pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> 
         let _ = std::process::Command::new(otworz).arg(format!("http://localhost:{port}/")).spawn();
     }
     for mut r in serwer.incoming_requests() {
-        let (kod, typ, tresc) = obsluz(mapa, port, &mut r).unwrap_or_else(|e| {
+        let (kod, typ, tresc) = obsluz(&edytor, &mut r).unwrap_or_else(|e| {
             eprintln!("Błąd: {e}");
             (500, "text/plain; charset=utf-8", e.into_bytes())
         });
@@ -60,20 +117,25 @@ fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
 }
 
 /// Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
-fn zmien(mapa: &Path, ids: &[String], zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
+fn zmien(e: &Edytor, ids: &[String], zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
+    let mapa = e.mapa;
     let _blokada = stan::zablokuj(mapa)?;
     let mut s = stan::wczytaj(mapa)?;
-    if !ids.iter().all(|id| s.zdjecia.iter().any(|x| &x.id == id)) {
+    if !ids.iter().all(|id| s.zdjecia.iter().chain(&s.usuniete).any(|x| &x.id == id)) {
         return Ok((409, "text/plain; charset=utf-8", "Zdjęcia zmieniły się od otwarcia edytora".into()));
     }
     zmiana(&mut s);
     stan::zapisz(mapa, &s)?;
     // Zmiana jest już zapisana, więc błąd strony zgłaszamy osobno.
     let blad = strona::buduj(mapa, &s).err();
+    if let Some(b) = &e.budzik {
+        let _ = b.send(());
+    }
     Ok((200, "application/json", serde_json::json!({ "bladStrony": blad }).to_string().into_bytes()))
 }
 
-fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> {
+fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
+    let (mapa, port) = (e.mapa, e.port);
     let tekst = |kod, t: &str| Ok((kod, "text/plain; charset=utf-8", t.as_bytes().to_vec()));
     // Host i Origin: obca strona otwarta w przeglądarce nie odczyta ani nie zmieni mapy.
     let swoje = [format!("localhost:{port}"), format!("127.0.0.1:{port}")];
@@ -87,7 +149,7 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
     }
     let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
     match (r.method(), sciezka.as_str()) {
-        (Method::Post, adres @ ("/api/pozycje" | "/api/opis")) => {
+        (Method::Post, adres @ ("/api/pozycje" | "/api/opis" | "/api/usun")) => {
             if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
                 return tekst(403, "Obca strona");
             }
@@ -101,7 +163,11 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
                 if o.nazwa.chars().count() > 120 || o.tekst.chars().count() > 2000 {
                     return tekst(400, "Za długa nazwa albo tekst");
                 }
-                return zmien(mapa, std::slice::from_ref(&o.id), |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
+                return zmien(e, std::slice::from_ref(&o.id), |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
+            }
+            if adres == "/api/usun" {
+                let Ok(u) = serde_json::from_slice::<Usun>(&t) else { return tekst(400, "Złe dane") };
+                return zmien(e, &u.ids, |s| s.usun(&u.ids, u.usun));
             }
             let Ok(z) = serde_json::from_slice::<Zmiana>(&t) else { return tekst(400, "Złe dane") };
             let punkt = match (z.lat, z.lng) {
@@ -109,11 +175,20 @@ fn obsluz(mapa: &Path, port: u16, r: &mut Request) -> Result<Odpowiedz, String> 
                 (Some(a), Some(b)) if Punkt::poprawny(a, b).is_some() => Punkt::poprawny(a, b),
                 _ => return tekst(400, "Złe współrzędne"),
             };
-            zmien(mapa, &z.ids, |s| s.ustaw(&z.ids, punkt))
+            zmien(e, &z.ids, |s| s.ustaw(&z.ids, punkt))
         }
         (Method::Get, "/dane.js") => {
-            let js = strona::dane_js(&stan::wczytaj(mapa)?, &stan::ustawienia(mapa)?, true);
+            // Numer zmian przed danymi: zmiana w trakcie da najwyżej zbędne odświeżenie, a nie przeoczenie.
+            let zmiany = e.synchro.lock().map_err(|e| e.to_string())?.zmiany;
+            let mut js = strona::dane_js(&stan::wczytaj(mapa)?, &stan::ustawienia(mapa)?, true);
+            if e.budzik.is_some() {
+                js += &format!("window.DANE.zmiany = {zmiany};\n");
+            }
             Ok((200, "text/javascript; charset=utf-8", js.into_bytes()))
+        }
+        (Method::Get, "/api/synchro") => {
+            let s = e.synchro.lock().map_err(|e| e.to_string())?.clone();
+            Ok((200, "application/json", serde_json::to_vec(&s).map_err(|e| e.to_string())?))
         }
         (Method::Get, s) => {
             let s = if s == "/" { "index.html" } else { &s[1..] };

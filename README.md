@@ -43,6 +43,20 @@ pliki. Zdjęcia usunięte z folderu znikają ze strony (pusty folder wymaga `ska
 Po przeniesieniu całego folderu zdjęć dodaj `--nowe-zrodlo`. Ręczne pozycje i kolory zostają, także po przeniesieniu pliku
 i po ponownym eksporcie z Lightrooma pod tą samą nazwą.
 
+## Wspólna mapa
+
+Kilka osób może pracować nad jedną mapą. Dane i zmniejszone zdjęcia leżą w prywatnym wiadrze Google Cloud Storage,
+a oryginały zostają u osoby, która je dodała.
+
+1. Załóż wiadro bez dostępu publicznego, z włączonym wersjonowaniem (historia zmian).
+2. Komputer z mapą: `geo-mapa wspolna <wiadro> <folder-mapy>`.
+3. Każdy następny: `geo-mapa wspolna <wiadro>`. Pobiera zdjęcia, pozycje, opisy i ustawienia do `~/Geo-mapa/Wspolna`.
+
+Dostęp daje na razie `gcloud auth login` na koncie z prawem zapisu do wiadra. Edytor synchronizuje się po każdej zmianie
+i co 20 sekund. Ten sam plik dodany przez dwie osoby trafia na mapę raz, podobne zdjęcia pokazuje „Możliwe powtórki”.
+Gdy obie osoby zmienią to samo pole tego samego zdjęcia, zostaje późniejsza zmiana. Zniknięcie pliku z dysku niczego
+nie usuwa ze wspólnej mapy, robi to dopiero „Usuń zdjęcie z mapy” i można to cofnąć.
+
 ## Strona w internecie
 
 1. W [konsoli Firebase](https://console.firebase.google.com) dodaj Firebase do projektu Google, w którym jest klucz map.

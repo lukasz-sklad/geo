@@ -1,7 +1,7 @@
 //! Wysyłanie `strona/` do Firebase Hosting oficjalnym narzędziem `firebase-tools`.
 
 use crate::skan::WERSJE;
-use crate::{stan, strona};
+use crate::{stan, strona, wspolna};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -45,6 +45,11 @@ pub fn wyslij(mapa: &Path) -> Result<(), String> {
     }
     let wysylka = fs::File::create(mapa.join("blokada-wysylki")).map_err(|e| e.to_string())?;
     wysylka.try_lock().map_err(|_| "ta mapa jest już wysyłana w innym oknie")?;
+    if wspolna::jest(mapa) {
+        println!("Sprawdzam wspólną mapę…");
+        // Bez tego starsza kopia mogłaby zastąpić w internecie pracę drugiej osoby.
+        wspolna::synchronizuj(mapa, &wspolna::wiadro(mapa)?).map_err(|e| format!("{e}. Strona nie została wysłana"))?;
+    }
     let s = {
         let _blokada = stan::zablokuj(mapa)?;
         let s = stan::wczytaj(mapa)?;

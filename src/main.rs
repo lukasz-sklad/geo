@@ -4,6 +4,7 @@ mod serwer;
 mod skan;
 mod stan;
 mod strona;
+mod wspolna;
 mod wysylka;
 
 use skan::Zgody;
@@ -17,6 +18,7 @@ geo-mapa <folder>                              najprościej: folder ze zdjęciam
                                                zrobi mapę w ~/Geo-mapa/<nazwa> i otworzy ją w przeglądarce
 
 geo-mapa wyslij <folder-mapy>                  strona do internetu (Firebase Hosting), najpierw pyta o zgodę
+geo-mapa wspolna <wiadro> [folder-mapy]         wspólna mapa kilku osób: udostępnia tę mapę albo dołącza do istniejącej
 geo-mapa skanuj <folder-zdjęć> <folder-mapy>   nowe i zmienione zdjęcia trafiają na mapę
 geo-mapa edytuj <folder-mapy> [port]           ustawianie pozycji w przeglądarce (domyślnie port 47400)
 geo-mapa buduj  <folder-mapy>                  strona od nowa, np. po zmianie ustawienia.json
@@ -41,10 +43,27 @@ fn otworz(folder: &Path) -> Result<(), String> {
     let zdjecia = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
     let nazwa = zdjecia.file_name().ok_or("wskaż folder ze zdjęciami")?;
     let dom = std::env::home_dir().ok_or("nie znam folderu domowego")?;
-    let mapa = wolna_mapa(&dom.join("Geo-mapa"), &nazwa.to_string_lossy(), &zdjecia)?;
+    let mapa = match wspolna_mapa()? {
+        Some(m) => {
+            println!("Zdjęcia trafią na wspólną mapę: {}", m.display());
+            m
+        }
+        None => wolna_mapa(&dom.join("Geo-mapa"), &nazwa.to_string_lossy(), &zdjecia)?,
+    };
     skan::skanuj(&zdjecia, &mapa, Zgody::default())?;
     println!("Strona na serwer: {}", mapa.join("strona").display());
     serwer::edytuj(&mapa, PORT, true)
+}
+
+/// Kto ma wspólną mapę, ten dokłada zdjęcia do niej, z dowolnego folderu.
+fn wspolna_mapa() -> Result<Option<PathBuf>, String> {
+    let mapy = std::env::home_dir().ok_or("nie znam folderu domowego")?.join("Geo-mapa");
+    let Ok(foldery) = std::fs::read_dir(&mapy) else { return Ok(None) };
+    let mut wspolne: Vec<PathBuf> = foldery.flatten().map(|f| f.path()).filter(|p| wspolna::jest(p)).collect();
+    match wspolne.len() {
+        0 | 1 => Ok(wspolne.pop()),
+        _ => Err(format!("w {} jest kilka wspólnych map – otwórz folder jednej z nich", mapy.display())),
+    }
 }
 
 /// Dwa foldery zdjęć o tej samej nazwie dostają osobne mapy: `Wakacje`, `Wakacje-2`…
@@ -97,6 +116,11 @@ fn main() -> ExitCode {
             let zgody = Zgody { nowe_zrodlo: opcje.contains(&"--nowe-zrodlo"), wyczysc: opcje.contains(&"--wyczysc") };
             skan::skanuj(Path::new(zdjecia), Path::new(mapa), zgody)
         }
+        ["wspolna", wiadro, ref reszta @ ..] if reszta.len() < 2 => {
+            let mapa = reszta.first().map(PathBuf::from).or_else(|| Some(std::env::home_dir()?.join("Geo-mapa/Wspolna")));
+            mapa.ok_or("nie znam folderu domowego".into())
+                .and_then(|m| wspolna::dolacz(&m, wiadro).map(|_| println!("Wspólna mapa jest gotowa: {}", m.display())))
+        }
         ["wyslij", mapa] => wysylka::wyslij(Path::new(mapa)),
         ["buduj", mapa] => buduj(Path::new(mapa)),
         ["edytuj", mapa] => serwer::edytuj(Path::new(mapa), PORT, false),
@@ -104,9 +128,15 @@ fn main() -> ExitCode {
             Ok(p) => serwer::edytuj(Path::new(mapa), p, false),
             Err(_) => Err(format!("Zły numer portu: {port}")),
         },
-        [folder] if !folder.starts_with('-') && !["skanuj", "edytuj", "buduj", "wyslij"].contains(&folder) => otworz(Path::new(folder)),
+        [folder] if !folder.starts_with('-') && !["skanuj", "edytuj", "buduj", "wyslij", "wspolna"].contains(&folder) => {
+            otworz(Path::new(folder))
+        }
         [] => match wybierz_folder() {
             Some(folder) => otworz(&folder),
+            None if matches!(wspolna_mapa(), Ok(Some(_))) => {
+                println!("Nie dodano zdjęć, otwieram wspólną mapę.");
+                wspolna_mapa().and_then(|m| otworz(&m.unwrap_or_default()))
+            }
             None => {
                 eprintln!("Nie wybrano folderu.\n\n{POMOC}");
                 return ExitCode::from(2);

@@ -185,6 +185,7 @@ function otworz(z) {
   $("wsp").textContent = `${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}`;
   $("google").href = `https://www.google.com/maps/search/?api=1&query=${z.lat},${z.lng}`;
   $("cofnij").hidden = !z.reczna;
+  $("usun").hidden = !D.edycja;
   $("strzalki").hidden = zdjecia.length < 2;
   $("ktore").textContent = `${i + 1} z ${zdjecia.length}`;
   $("karta").hidden = false;
@@ -285,6 +286,7 @@ function bezPozycji() {
 
 function rysujBezPozycji() {
   const lista = bezPozycji();
+  $("usun-wybrane").hidden = !wybrane.size;
   $("bez-pozycji").hidden = lista.length === 0;
   $("ile-bez").textContent = `(${lista.length})`;
   $("podpowiedz").textContent = wybrane.size
@@ -315,6 +317,7 @@ function rysujBezPozycji() {
 
 /** Bez przebudowy listy, żeby nie gubić przewinięcia i fokusu. */
 function odswiezWybor(lista) {
+  $("usun-wybrane").hidden = !wybrane.size;
   $("do-ustawienia").querySelectorAll(".mini").forEach((b, i) => b.setAttribute("aria-pressed", wybrane.has(lista[i].id)));
   $("podpowiedz").textContent = wybrane.size
     ? `Zaznaczone: ${wybrane.size}. Kliknij miejsce na mapie.`
@@ -352,6 +355,56 @@ async function zapisz(zdjecia, punkt) {
   zamknij();
   rysujPanel();
   rysujPinezki();
+}
+
+/** Usuwa z mapy albo przywraca. Pliki na dysku zostają. */
+async function usun(ids, usun) {
+  try {
+    await kolejkaOpisow; // opis wpisany tuż przed kliknięciem ma się jeszcze zapisać
+    const o = await fetch("api/usun", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, usun }),
+    });
+    if (!o.ok && o.status !== 409) throw new Error(await o.text());
+    for (const z of D.zdjecia) if (ids.includes(z.id)) delete z.szkic;
+    if (usun) zamknij();
+    przeladuj();
+  } catch (e) {
+    komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} zdjęcia: ${e.message}`);
+  }
+}
+
+function rysujPowtorkiIUsuniete() {
+  const poId = new Map(D.zdjecia.map((z) => [z.id, z]));
+  const opisana = (z, klik) => {
+    const m = miniatura(z, klik);
+    m.title = z.sciezka ?? z.nazwa;
+    return m;
+  };
+  $("powtorki").hidden = !D.powtorki.length;
+  $("ile-powtorek").textContent = `(${D.powtorki.length})`;
+  $("pary").replaceChildren(
+    ...D.powtorki.map((para) => el("div", { className: "para" }, ...para.map((id) => opisana(poId.get(id), () => usun([id], true))))),
+  );
+  $("usuniete").hidden = !D.usuniete.length;
+  $("ile-usunietych").textContent = `(${D.usuniete.length})`;
+  $("lista-usunietych").replaceChildren(...D.usuniete.map((z) => opisana(z, () => usun([z.id], false))));
+}
+
+async function sprawdzSynchro() {
+  let stan;
+  try {
+    stan = await (await fetch("api/synchro")).json();
+  } catch {
+    stan = { blad: "edytor został zamknięty", zmiany: D.zmiany };
+  }
+  $("synchro").hidden = false;
+  $("synchro").classList.toggle("blad", !!stan.blad);
+  $("synchro-stan").textContent = stan.blad
+    ? `Wspólna mapa: ${stan.blad}. Zmiany z tego komputera czekają na wysłanie.`
+    : "Wspólna mapa: połączono.";
+  $("nowe-zmiany").hidden = stan.zmiany === D.zmiany;
 }
 
 const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
@@ -485,7 +538,17 @@ uruchomUchwyt();
 if (pamiec() > 0) wysokosc = pamiec();
 rysujPanel();
 if (wysokosc !== null) ograniczWysokosc(wysokosc);
-if (D.edycja) przywrocSzkice();
+if (D.edycja) {
+  przywrocSzkice();
+  rysujPowtorkiIUsuniete();
+  $("usun").addEventListener("click", () => usun([otwarte.zdjecia[otwarte.i].id], true));
+  $("usun-wybrane").addEventListener("click", () => usun([...wybrane], true));
+  $("nowe-zmiany").addEventListener("click", przeladuj);
+}
+if (D.zmiany !== undefined) {
+  sprawdzSynchro();
+  setInterval(sprawdzSynchro, 4000);
+}
 
 const parametry = new URLSearchParams({ callback: "startMapy", language: "pl", region: "PL", loading: "async" });
 if (D.klucz) parametry.set("key", D.klucz);

@@ -28,6 +28,10 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 #bez-pozycji { border-top: 1px solid var(--linia); padding-top: 12px; }
 #pobierz { border-top: 1px solid var(--linia); margin: 0; padding: 12px 0; font-size: .875rem; color: var(--cichy); }
 #pobierz a { display: inline-block; padding: 4px 6px; }
+#synchro, details { border-top: 1px solid var(--linia); margin: 0; padding: 12px 0; font-size: .875rem; }
+#synchro.blad { color: #ffb4a9; }
+summary { cursor: pointer; font-weight: 600; font-size: 1rem; }
+.para { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 0; }
 .pusto, #podpowiedz { color: var(--cichy); font-size: .875rem; margin: 6px 0; }
 
 main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
@@ -49,7 +53,7 @@ main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; 
 #edycja input, #edycja textarea { display: block; width: 100%; font: inherit; font-size: 1rem; color: var(--tekst); background: #2a2a2a; border: 1px solid var(--linia); border-radius: 6px; padding: 6px 8px; resize: vertical; }
 #zapisano { flex-basis: 100%; min-height: 1.4em; font-size: .875rem; color: var(--cichy); }
 #opis p { margin: 6px 0; color: var(--cichy); }
-#akcje button, #strzalki button, #ponow { border: 1px solid var(--linia); border-radius: 6px; padding: 6px 12px; color: var(--tekst); }
+#akcje button, #strzalki button, #ponow, #nowe-zmiany, .przycisk { border: 1px solid var(--linia); border-radius: 6px; padding: 6px 12px; color: var(--tekst); }
 #akcje button { display: block; margin-top: 8px; }
 #zamknij { position: absolute; top: 6px; right: 8px; font-size: 1.6rem; line-height: 1; width: 40px; height: 40px; }
 
