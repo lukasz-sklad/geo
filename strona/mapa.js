@@ -398,6 +398,12 @@ async function usun(ids, usun) {
     }
     // Inne otwarte zdjęcie zostaje, bo w jego polach może być jeszcze niezapisany tekst.
     if (usun && otwarte && ids.includes(otwarte.zdjecia[otwarte.i].id)) zamknij();
+    const { bladStrony } = await o.json();
+    if (bladStrony) {
+      try {
+        sessionStorage.setItem("ostrzezenie", `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`);
+      } catch {}
+    }
     przeladuj();
   } catch (e) {
     komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} ${ids.length > 1 ? "zdjęć" : "zdjęcia"}: ${e.message}`);
@@ -635,6 +641,11 @@ if (wysokosc !== null) ograniczWysokosc(wysokosc);
 if (D.edycja) {
   przywrocSzkice();
   rysujPowtorkiIUsuniete();
+  try {
+    const ostrzezenie = sessionStorage.getItem("ostrzezenie"); // sprzed odświeżenia po usunięciu zdjęć
+    sessionStorage.removeItem("ostrzezenie");
+    if (ostrzezenie) komunikat(ostrzezenie);
+  } catch {}
   $("usun").addEventListener("click", () => usun([otwarte.zdjecia[otwarte.i].id], true));
   $("usun-wybrane").addEventListener("click", () => usun([...wybrane], true));
   $("nowe-zmiany").addEventListener("click", przeladuj);
