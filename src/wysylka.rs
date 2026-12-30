@@ -112,6 +112,7 @@ pub fn wyslij_gotowa(mapa: &Path, zgoda: &str, postep: &(dyn Fn(String) + Sync))
         uzgodnij(mapa)?;
         let _blokada = stan::zablokuj(mapa)?; // edytor nie podmienia plików w trakcie liczenia
         let projekt = projekt(mapa)?;
+        strona::buduj(mapa, &stan::wczytaj(mapa)?)?; // po zmianie w edytorze budowanie mogło się nie udać
         let zgodna = znak(&mapa.join("strona"), &projekt)? == zgoda && znak(&mapa.join(KOPIA), &projekt)? == zgoda;
         Ok(zgodna.then_some(projekt))
     };

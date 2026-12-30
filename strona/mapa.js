@@ -62,13 +62,14 @@ function przelacznik(grupy, nazwa, ikona) {
   return l;
 }
 
-/** Edytor: usuwa z mapy cały folder razem z podfolderami. */
-function koszFolderu(nazwa, zdjecia) {
+/** Edytor: usuwa z mapy cały folder razem z podfolderami. Listę liczymy dopiero po kliknięciu, bo zdjęć mogą być tysiące. */
+function koszFolderu(nazwa, wybierz) {
   if (!D.edycja) return [];
   const b = el("button", { type: "button", className: "kosz", title: "Usuń cały folder z mapy" });
   b.innerHTML = KOSZ; // stały SVG
   b.setAttribute("aria-label", `Usuń z mapy cały folder ${nazwa}`);
   b.addEventListener("click", () => {
+    const zdjecia = wybierz();
     const pytanie = `Usunąć z mapy cały folder „${nazwa}”? Zdjęć: ${zdjecia.length}. Pliki na dysku zostaną, a folder przywrócisz w „Usunięte”.`;
     if (confirm(pytanie)) usun(zdjecia.map((z) => z.id), true);
   });
@@ -92,8 +93,8 @@ function wierszGrupy(g, nazwa, wszystkie, klasa) {
   const { kat, pod } = wszystkie[0];
   // „Pozostałe” to zdjęcia leżące wprost w kategorii, więc bez jej podfolderów.
   const koszWiersza = pod
-    ? koszFolderu(`${kat} / ${pod}`, D.zdjecia.filter((z) => wFolderze(z, `${kat} / ${pod}`)))
-    : koszFolderu(klasa === "pod" ? `${kat} / ${nazwa}` : kat, wszystkie);
+    ? koszFolderu(`${kat} / ${pod}`, () => D.zdjecia.filter((z) => wFolderze(z, `${kat} / ${pod}`)))
+    : koszFolderu(klasa === "pod" ? `${kat} / ${nazwa}` : kat, () => wszystkie);
   const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b, ...koszWiersza)];
   if (rozwiniete.has(g)) {
     w.push(
@@ -122,7 +123,7 @@ function rysujPanel() {
       blok.append(...wierszGrupy(`${kat}/`, kat, pod.get(""), "glowna"));
     } else {
       const grupy = nazwy.map((n) => `${kat}/${n}`);
-      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false), ...koszFolderu(kat, [...pod.values()].flat())));
+      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false), ...koszFolderu(kat, () => [...pod.values()].flat())));
       for (const n of nazwy) blok.append(...wierszGrupy(`${kat}/${n}`, n || "Pozostałe", pod.get(n), "pod"));
     }
     return blok;
@@ -419,12 +420,13 @@ function rysujPowtorkiIUsuniete() {
   $("ile-usunietych").textContent = `(${D.usuniete.length})`;
   // Także foldery nadrzędne, żeby jednym kliknięciem cofnąć usunięcie całej kategorii.
   const foldery = new Map(); // folder → [zdjęcia razem z podfolderami, zdjęcia wprost w nim]
-  for (const nazwa of new Set(D.usuniete.map(nazwaFolderu))) {
-    const czesci = nazwa.split(" / ");
+  for (const z of [...D.usuniete].sort((a, b) => porownaj(a.nazwa, b.nazwa))) {
+    const czesci = nazwaFolderu(z).split(" / ");
     for (let i = 1; i <= czesci.length; i++) {
       const folder = czesci.slice(0, i).join(" / ");
-      const razem = D.usuniete.filter((z) => wFolderze(z, folder)).sort((a, b) => porownaj(a.nazwa, b.nazwa));
-      foldery.set(folder, [razem, razem.filter((z) => nazwaFolderu(z) === folder)]);
+      if (!foldery.has(folder)) foldery.set(folder, [[], []]);
+      foldery.get(folder)[0].push(z);
+      if (i === czesci.length) foldery.get(folder)[1].push(z);
     }
   }
   // Nadrzędny z jednym podfolderem i bez własnych zdjęć tylko by go powtarzał.
