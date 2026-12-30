@@ -361,13 +361,13 @@ async function zapisz(zdjecia, punkt) {
 async function usun(ids, usun) {
   try {
     await kolejkaOpisow; // opis wpisany tuż przed kliknięciem ma się jeszcze zapisać
+    if (D.zdjecia.some((z) => z.szkic && ids.includes(z.id))) throw new Error("jego opis nie jest zapisany. Zapisz go ponownie");
     const o = await fetch("api/usun", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids, usun }),
     });
     if (!o.ok && o.status !== 409) throw new Error(await o.text());
-    for (const z of D.zdjecia) if (ids.includes(z.id)) delete z.szkic;
     if (usun) zamknij();
     przeladuj();
   } catch (e) {

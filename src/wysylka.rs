@@ -44,12 +44,14 @@ fn zamroz(mapa: &Path) -> Result<(), String> {
 pub struct Gotowa {
     pub ile: usize,
     pub adres: String,
-    /// Skrót spisu zdjęć. Zgoda dotyczy dokładnie tej zawartości.
+    /// Projekt i skrót spisu zdjęć. Zgoda dotyczy dokładnie tej zawartości.
     pub znak: String,
 }
 
-fn znak(plik: &Path) -> Result<String, String> {
-    fs::read(plik).map(|t| format!("{:x}", Sha256::digest(t))).map_err(|e| format!("{}: {e}", plik.display()))
+fn znak(strona: &Path, projekt: &str) -> Result<String, String> {
+    let plik = strona.join("dane.js");
+    let t = fs::read(&plik).map_err(|e| format!("{}: {e}", plik.display()))?;
+    Ok(format!("{projekt}-{:x}", Sha256::digest(t)))
 }
 
 fn blokada(mapa: &Path) -> Result<fs::File, String> {
@@ -77,23 +79,23 @@ fn uzgodnij(mapa: &Path) -> Result<(), String> {
 
 pub fn przygotuj(mapa: &Path) -> Result<Gotowa, String> {
     stan::wczytaj(mapa)?;
-    let adres = format!("https://{}.web.app", projekt(mapa)?);
     let _wysylka = blokada(mapa)?;
     uzgodnij(mapa)?;
     let _blokada = stan::zablokuj(mapa)?;
+    let projekt = projekt(mapa)?; // dopiero teraz, bo synchronizacja mogła przynieść nowe ustawienia
     let s = stan::wczytaj(mapa)?;
     strona::buduj(mapa, &s)?;
     zamroz(mapa)?;
     let ile = s.zdjecia.iter().filter(|z| s.pozycja(z).is_some()).count();
-    Ok(Gotowa { ile, adres, znak: znak(&mapa.join(KOPIA).join("dane.js"))? })
+    Ok(Gotowa { ile, adres: format!("https://{projekt}.web.app"), znak: znak(&mapa.join(KOPIA), &projekt)? })
 }
 
 /// Wysyła przygotowaną kopię. `false`: mapa zmieniła się po pytaniu, więc trzeba zapytać jeszcze raz.
 pub fn wyslij_gotowa(mapa: &Path, zgoda: &str, postep: &(dyn Fn(String) + Sync)) -> Result<bool, String> {
     let _wysylka = blokada(mapa)?;
-    let projekt = projekt(mapa)?;
     uzgodnij(mapa)?;
-    if znak(&mapa.join("strona/dane.js"))? != zgoda || znak(&mapa.join(KOPIA).join("dane.js"))? != zgoda {
+    let projekt = projekt(mapa)?;
+    if znak(&mapa.join("strona"), &projekt)? != zgoda || znak(&mapa.join(KOPIA), &projekt)? != zgoda {
         return Ok(false);
     }
     if dostep::znajdz()?.is_some() {

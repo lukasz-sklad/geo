@@ -38,6 +38,9 @@ struct Dane {
 struct Polaczenie {
     wiadro: String,
     baza: Option<Dane>,
+    /// Zapisane zmiany z internetu, których nie ma jeszcze na stronie: poprzednie budowanie się nie udało.
+    #[serde(default)]
+    przebuduj: bool,
 }
 
 fn plik(mapa: &Path) -> PathBuf {
@@ -106,9 +109,15 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
     for (id, n) in &nasze.zdjecia {
         // Brak u nas nigdy nie usuwa. Usunięcie to osobny znacznik, a ten sam plik dodany przez dwie osoby ma to samo id.
         let b = baza.and_then(|b| b.zdjecia.get(id));
-        if !zdjecia.contains_key(id) || b.is_some_and(|b| b != n) {
-            zdjecia.insert(id.clone(), n.clone());
-        }
+        let razem = match (zdjecia.remove(id), b) {
+            (None, _) => n.clone(),
+            (Some(z), None) => z,
+            // Osobno, bo samo przeniesienie pliku nie może cofnąć usunięcia przez drugą osobę.
+            (Some(z), Some(b)) => {
+                Wpis { zdjecie: wybierz(&b.zdjecie, n.zdjecie.clone(), z.zdjecie), usuniete: wybierz(&b.usuniete, n.usuniete, z.usuniete) }
+            }
+        };
+        zdjecia.insert(id.clone(), razem);
     }
 
     let ids: BTreeSet<&String> = nasze.reczne.keys().chain(zdalne.reczne.keys()).collect();
@@ -124,6 +133,9 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         r.punkt = wybierz(&punkt(b), punkt(n), punkt(z));
         r.nazwa = wybierz(&nazwa(b), nazwa(n), nazwa(z));
         r.tekst = wybierz(&tekst(b), tekst(n), tekst(z));
+        if let Some(w) = zdjecia.get(id) {
+            (r.sciezka, r.czas) = (w.zdjecie.sciezka.clone(), w.zdjecie.czas.clone());
+        }
         if !r.pusta() {
             reczne.insert(id.clone(), r);
         }
@@ -226,7 +238,7 @@ pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
     jedna.lock().map_err(|e| e.to_string())?;
 
     for _ in 0..8 {
-        let baza = wczytaj(mapa)?.baza;
+        let Polaczenie { baza, przebuduj, .. } = wczytaj(mapa)?;
         let nasze = {
             let _blokada = stan::zablokuj(mapa)?;
             Dane::z(&stan::wczytaj(mapa)?, stan::ustawienia(mapa)?)
@@ -258,7 +270,10 @@ pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
         let teraz = Dane::z(&s, u);
         let koniec = polacz(Some(&nasze), &teraz, &razem);
         let przyszlo = koniec != teraz;
+        let wiadro = w.nazwa.clone();
+        let przebuduj = przebuduj || przyszlo || !mapa.join("strona/dane.js").exists();
         if przyszlo {
+            zapisz(mapa, &Polaczenie { wiadro: wiadro.clone(), baza, przebuduj })?;
             if koniec.ustawienia != teraz.ustawienia {
                 stan::zapisz_ustawienia(mapa, &koniec.ustawienia)?;
             }
@@ -266,12 +281,14 @@ pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
             s.nadaj_kolory();
             stan::zapisz(mapa, &s)?;
         }
-        let wiadro = w.nazwa.clone();
-        zapisz(mapa, &Polaczenie { wiadro, baza: Some(razem) })?;
-        if przyszlo || !mapa.join("strona/dane.js").exists() {
+        let mut polaczenie = Polaczenie { wiadro, baza: Some(razem), przebuduj };
+        zapisz(mapa, &polaczenie)?;
+        if przebuduj {
             strona::buduj(mapa, &s)?;
+            polaczenie.przebuduj = false;
+            zapisz(mapa, &polaczenie)?;
         }
-        return Ok(przyszlo);
+        return Ok(przebuduj);
     }
     Err("ktoś ciągle zapisuje wspólną mapę – spróbuję ponownie za chwilę".into())
 }
@@ -298,7 +315,7 @@ fn dolacz_do(mapa: &Path, w: &Wiadro) -> Result<(), String> {
         }
         stan::zapisz(mapa, &s)?;
         if !jest(mapa) {
-            zapisz(mapa, &Polaczenie { wiadro: w.nazwa.clone(), baza: None })?;
+            zapisz(mapa, &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false })?;
         }
     }
     synchronizuj(mapa, w).map(|_| ())
@@ -470,6 +487,41 @@ mod tests {
         skanuj(&fb, &b, Zgody::default()).unwrap();
         synchronizuj(&b, &wb).unwrap();
         assert_eq!(id(&b, "Stare/1.png"), jeden);
+
+        // Ta sama kopia dodana z drugiego folderu na tym samym komputerze nie jest przeniesieniem.
+        let fc = t.p("zdjecia-c");
+        fs::create_dir_all(fc.join("Kopie")).unwrap();
+        fs::copy(fa.join("Stare/1.png"), fc.join("Kopie/x.png")).unwrap();
+        skanuj(&fc, &a, Zgody::default()).unwrap();
+        assert_eq!(id(&a, "Stare/1.png"), jeden);
+        skanuj(&fa, &a, Zgody::default()).unwrap();
+
+        // Jedna osoba przenosi plik, druga w tym czasie usuwa zdjęcie i opisuje inne: usunięcie zostaje.
+        let cztery = id(&b, "Ławki/4.png");
+        fs::rename(fa.join("Stare/1.png"), fa.join("Ławki/1.png")).unwrap();
+        fs::rename(fa.join("Ławki/4.png"), fa.join("Stare/4.png")).unwrap();
+        skanuj(&fa, &a, Zgody::default()).unwrap();
+        zmien(&b, |s| s.usun(std::slice::from_ref(&jeden), true));
+        zmien(&b, |s| s.opisz(&cztery, "Cztery", ""));
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        synchronizuj(&a, &wa).unwrap();
+        for m in [&a, &b] {
+            let s = stan::wczytaj(m).unwrap();
+            assert!(s.usuniete.iter().any(|z| z.id == jeden) && s.zdjecia.iter().all(|z| z.id != jeden));
+            assert_eq!(s.reczne.iter().find(|r| r.id == cztery).unwrap().sciezka, "Stare/4.png");
+        }
+
+        // Nieudane budowanie strony zostaje dokończone i zgłoszone przy następnej synchronizacji.
+        zmien(&a, |s| s.opisz(&cztery, "Po awarii", ""));
+        synchronizuj(&a, &wa).unwrap();
+        fs::remove_file(b.join("strona/dane.js")).unwrap();
+        fs::create_dir_all(b.join("strona/dane.js/x")).unwrap();
+        assert!(synchronizuj(&b, &wb).is_err());
+        fs::remove_dir_all(b.join("strona/dane.js")).unwrap();
+        fs::write(b.join("strona/dane.js"), "stare").unwrap();
+        assert!(synchronizuj(&b, &wb).unwrap());
+        assert!(!synchronizuj(&b, &wb).unwrap());
     }
 
     #[test]
@@ -523,6 +575,13 @@ mod tests {
         let (stary, mut nowy) = (s.zdjecia[0].id.clone(), s.zdjecia[0].clone());
         s.opisz(&stary, "Opis", "");
         nowy.id = "ab".into();
+        // Zdjęcie z innego komputera pod tą samą ścieżką i czasem nie jest naszym ponownym eksportem.
+        let mut obce = stan::wczytaj(&m).unwrap();
+        obce.zdjecia[0].czas = Some("t".into());
+        obce.zrodlo = None;
+        assert_eq!(obce.doloz(&f, vec![nowy.clone()]), (1, 0));
+        assert_eq!((obce.zdjecia.len(), obce.usuniete.len()), (4, 0));
+        s.tutaj = s.zdjecia.iter().map(stan::Lokalny::wpis).collect();
         assert_eq!(s.doloz(&f, vec![nowy.clone()]), (0, 0));
         s.odswiez_reczne();
         assert_eq!((s.zdjecia.len(), s.usuniete[0].id.as_str(), s.nazwa(&nowy)), (3, stary.as_str(), "Opis"));

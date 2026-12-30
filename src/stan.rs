@@ -161,6 +161,7 @@ impl Stan {
     /// Wspólna mapa: skan dokłada zdjęcia z folderu tego komputera i niczego nie usuwa. Zwraca liczbę nowych i pominiętych.
     pub fn doloz(&mut self, zrodlo: &Path, lista: Vec<Zdjecie>) -> (usize, usize) {
         let (mut nowe, mut pominiete) = (0, 0);
+        let to_samo_zrodlo = self.zrodlo.as_ref().is_none_or(|z| z == zrodlo);
         let tutaj = lista.iter().map(Lokalny::wpis).collect();
         let w_folderze: HashSet<String> = lista.iter().map(|z| z.id.clone()).collect();
         for z in lista {
@@ -169,13 +170,16 @@ impl Stan {
             } else if let Some(x) = self.zdjecia.iter_mut().find(|x| x.id == z.id) {
                 x.odcisk = x.odcisk.or(z.odcisk);
                 // Kategorię zmienia tylko przeniesienie pliku tam, skąd zdjęcie trafiło na mapę.
-                let stad = self.tutaj.get(&x.sciezka).is_some_and(|l| l.id == z.id);
+                let stad = to_samo_zrodlo && self.tutaj.get(&x.sciezka).is_some_and(|l| l.id == z.id);
                 if x.sciezka != z.sciezka && stad && !zrodlo.join(&x.sciezka).exists() {
                     *x = Zdjecie { odcisk: x.odcisk, ..z };
                 }
             } else {
                 // Ten sam plik zapisany od nowa, np. po poprawkach w Lightroomie, zastępuje poprzednią wersję.
-                let stara = |x: &&Zdjecie| x.sciezka == z.sciezka && x.czas.is_some() && x.czas == z.czas && !w_folderze.contains(&x.id);
+                // Tylko nasz: ta sama ścieżka i czas na innym komputerze to może być inne zdjęcie.
+                let nasza = |x: &Zdjecie| to_samo_zrodlo && self.tutaj.get(&x.sciezka).is_some_and(|l| l.id == x.id);
+                let ta_sama = |x: &Zdjecie| x.sciezka == z.sciezka && x.czas.is_some() && x.czas == z.czas;
+                let stara = |x: &&Zdjecie| ta_sama(x) && nasza(x) && !w_folderze.contains(&x.id);
                 if let Some(id) = self.zdjecia.iter().find(stara).map(|x| x.id.clone()) {
                     self.usun(&[id], true);
                 } else {

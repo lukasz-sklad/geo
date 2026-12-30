@@ -154,11 +154,13 @@ fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
 }
 
 /// Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
-fn zmien(e: &Edytor, ids: &[String], zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
+fn zmien(e: &Edytor, ids: &[String], z_usunietymi: bool, zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
     let mapa = e.mapa;
     let _blokada = stan::zablokuj(mapa)?;
     let mut s = stan::wczytaj(mapa)?;
-    if !ids.iter().all(|id| s.zdjecia.iter().chain(&s.usuniete).any(|x| &x.id == id)) {
+    // Zdjęcie usunięte na drugim komputerze da się tylko przywrócić; opis albo pozycja przepadłyby bez śladu.
+    let usuniete = if z_usunietymi { &s.usuniete[..] } else { &[] };
+    if !ids.iter().all(|id| s.zdjecia.iter().chain(usuniete).any(|x| &x.id == id)) {
         return Ok((409, "text/plain; charset=utf-8", "Zdjęcia zmieniły się od otwarcia edytora".into()));
     }
     zmiana(&mut s);
@@ -200,7 +202,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 if o.nazwa.chars().count() > 120 || o.tekst.chars().count() > 2000 {
                     return tekst(400, "Za długa nazwa albo tekst");
                 }
-                return zmien(e, std::slice::from_ref(&o.id), |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
+                return zmien(e, std::slice::from_ref(&o.id), false, |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
             }
             if adres == "/api/przygotuj" {
                 return Ok((200, "application/json", serde_json::to_vec(&wysylka::przygotuj(mapa)?).map_err(|e| e.to_string())?));
@@ -211,7 +213,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
             }
             if adres == "/api/usun" {
                 let Ok(u) = serde_json::from_slice::<Usun>(&t) else { return tekst(400, "Złe dane") };
-                return zmien(e, &u.ids, |s| s.usun(&u.ids, u.usun));
+                return zmien(e, &u.ids, true, |s| s.usun(&u.ids, u.usun));
             }
             let Ok(z) = serde_json::from_slice::<Zmiana>(&t) else { return tekst(400, "Złe dane") };
             let punkt = match (z.lat, z.lng) {
@@ -219,7 +221,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 (Some(a), Some(b)) if Punkt::poprawny(a, b).is_some() => Punkt::poprawny(a, b),
                 _ => return tekst(400, "Złe współrzędne"),
             };
-            zmien(e, &z.ids, |s| s.ustaw(&z.ids, punkt))
+            zmien(e, &z.ids, false, |s| s.ustaw(&z.ids, punkt))
         }
         (Method::Get, "/dane.js") => {
             // Numer zmian przed danymi: zmiana w trakcie da najwyżej zbędne odświeżenie, a nie przeoczenie.
