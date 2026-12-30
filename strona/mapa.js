@@ -33,6 +33,11 @@ function komunikat(tekst) {
   $("komunikat").hidden = !tekst;
 }
 
+/** Przy starcie nie zastępuje poprzedniego komunikatu, bo może w nim być jedyna kopia niezapisanego opisu. */
+function dopisz(tekst) {
+  komunikat([$("komunikat").textContent, tekst].filter(Boolean).join("\n\n"));
+}
+
 // ---- Panel -------------------------------------------------------------------------------------
 
 function miniatura(z, klik) {
@@ -610,7 +615,7 @@ window.startMapy = () => {
   rysujPinezki();
   dopasujWidok();
 };
-window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
+window.gm_authFailure = () => dopisz("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
 
 D.zdjecia.sort(porownajNazwy);
 document.title = D.edycja ? "Konfigurator Mapy" : D.tytul;
@@ -644,7 +649,7 @@ if (D.edycja) {
   try {
     const ostrzezenie = sessionStorage.getItem("ostrzezenie"); // sprzed odświeżenia po usunięciu zdjęć
     sessionStorage.removeItem("ostrzezenie");
-    if (ostrzezenie) komunikat(ostrzezenie);
+    if (ostrzezenie) dopisz(ostrzezenie);
   } catch {}
   $("usun").addEventListener("click", () => usun([otwarte.zdjecia[otwarte.i].id], true));
   $("usun-wybrane").addEventListener("click", () => usun([...wybrane], true));
@@ -660,5 +665,5 @@ if (D.zmiany !== undefined) {
 const parametry = new URLSearchParams({ callback: "startMapy", language: "pl", region: "PL", loading: "async" });
 if (D.klucz) parametry.set("key", D.klucz);
 const skrypt = el("script", { src: `https://maps.googleapis.com/maps/api/js?${parametry}`, async: true });
-skrypt.addEventListener("error", () => komunikat("Nie udało się wczytać Map Google. Sprawdź połączenie z internetem."));
+skrypt.addEventListener("error", () => dopisz("Nie udało się wczytać Map Google. Sprawdź połączenie z internetem."));
 document.head.append(skrypt);

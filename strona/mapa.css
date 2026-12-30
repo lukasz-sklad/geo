@@ -43,7 +43,7 @@ summary { cursor: pointer; font-weight: 600; font-size: 1rem; }
 
 main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
 #mapa { flex: 1; min-height: 0; background: #dfe5df; }
-#komunikat { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000d; max-width: 90%; }
+#komunikat { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000d; max-width: 90%; white-space: pre-line; }
 #karta { flex: none; height: var(--karta); display: flex; gap: 12px; padding: 12px; position: relative; border-top: 1px solid var(--linia); }
 /* Szerszy niż widoczna kreska, żeby dało się go złapać palcem. */
 #uchwyt { position: absolute; z-index: 1; left: 0; right: 0; top: -9px; height: 18px; cursor: ns-resize; touch-action: none; }
