@@ -608,6 +608,10 @@ window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź k
 
 D.zdjecia.sort(porownajNazwy);
 document.title = D.edycja ? "Konfigurator Mapy" : D.tytul;
+if (D.edycja) {
+  $("wersja").hidden = false;
+  $("wersja").textContent = `Geo-mapa ${D.wersja}`;
+}
 $("tytul").textContent = D.tytul;
 $("edycja").addEventListener("change", zapiszOpis);
 $("edycja").addEventListener("submit", (e) => {

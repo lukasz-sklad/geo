@@ -24,6 +24,7 @@ geo-mapa wspolna <wiadro> [folder-mapy]         wspólna mapa kilku osób: udost
 geo-mapa skanuj <folder-zdjęć> <folder-mapy>   nowe i zmienione zdjęcia trafiają na mapę
 geo-mapa edytuj <folder-mapy> [port]           ustawianie pozycji w przeglądarce (domyślnie port 47400)
 geo-mapa buduj  <folder-mapy>                  strona od nowa, np. po zmianie ustawienia.json
+geo-mapa --version                             numer wersji programu
 
 Do skanuj można dodać na końcu:
   --nowe-zrodlo   folder zdjęć został przeniesiony, mapa ma zostać ta sama
@@ -33,6 +34,9 @@ Folder zdjęć: każdy podfolder to kategoria, foldery w nim to podkategorie.
 Na serwer wysyłasz tylko <folder-mapy>/strona.";
 
 const PORT: u16 = 47400;
+
+/// Numer paczki, np. `v2027.1`. Każda paczka dla kogoś dostaje następny (`version` w Cargo.toml).
+pub const WERSJA: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
 
 /// Sam folder: gotową mapę otwiera, a z folderu zdjęć najpierw ją robi.
 fn otworz(folder: &Path) -> Result<(), String> {
@@ -125,7 +129,9 @@ fn wybierz_folder(wspolna: bool) -> Option<PathBuf> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    println!("Geo-mapa {WERSJA}");
     let wynik = match args[..] {
+        ["--version"] => Ok(()),
         ["skanuj", zdjecia, mapa, ref opcje @ ..] if opcje.iter().all(|o| ["--nowe-zrodlo", "--wyczysc"].contains(o)) => {
             let zgody = Zgody { nowe_zrodlo: opcje.contains(&"--nowe-zrodlo"), wyczysc: opcje.contains(&"--wyczysc") };
             skan::skanuj(Path::new(zdjecia), Path::new(mapa), zgody)

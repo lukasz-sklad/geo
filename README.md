@@ -28,6 +28,11 @@ W `mapy/<nazwa>`:
 W edytorze kliknij pinezkę albo miniaturę zdjęcia, które jest już na mapie. Obok zdjęcia wpisujesz nazwę i tekst;
 zapisują się po wyjściu z pola. Bez nazwy widać nazwę pliku.
 
+## Wersje
+
+Każda paczka przekazana komuś ma następny numer: `v2027.1`, `v2027.2` itd. Zmienia się go w `version` w `Cargo.toml`
+(`2027.2.0` to `v2027.2`). Numer widać w nazwie paczki, w oknie Terminala i na dole menu edytora, a na stronie klienta nie.
+
 ## Mac
 
 Rozpakuj `Geo-mapa-mac.zip` i kliknij dwukrotnie `Geo-mapa.command`. Wybierasz folder ze zdjęciami, a program robi mapę
