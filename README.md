@@ -53,7 +53,8 @@ a oryginały zostają u osoby, która je dodała.
 3. Każdy następny: `geo-mapa wspolna <wiadro>`. Pobiera zdjęcia, pozycje, opisy i ustawienia do `~/Geo-mapa/Wspolna`.
 
 Dostęp daje plik `dostep.json` obok programu albo w `~/Geo-mapa/dostep/`: klucz konta technicznego z rolą
-`roles/storage.objectUser` tylko na tym wiadrze i polem `wiadro` z jego nazwą. Nowy komputer z takim plikiem sam dołącza
+`roles/storage.objectUser` tylko na tym wiadrze i polem `wiadro` z jego nazwą. Żeby mógł też wysyłać stronę, dostaje własną
+rolę z uprawnieniami `firebasehosting.sites.get` i `firebasehosting.sites.update`; wtedy Node.js nie jest potrzebny. Nowy komputer z takim plikiem sam dołącza
 do mapy. Bez pliku program używa `gcloud auth login`. Pliku nie wolno udostępniać ani dodawać do repozytorium. Edytor synchronizuje się po każdej zmianie
 i co 20 sekund. Ten sam plik dodany przez dwie osoby trafia na mapę raz, podobne zdjęcia pokazuje „Możliwe powtórki”.
 Gdy obie osoby zmienią to samo pole tego samego zdjęcia, zostaje późniejsza zmiana. Zniknięcie pliku z dysku niczego

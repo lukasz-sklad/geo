@@ -392,6 +392,36 @@ function rysujPowtorkiIUsuniete() {
   $("lista-usunietych").replaceChildren(...D.usuniete.map((z) => opisana(z, () => usun([z.id], false))));
 }
 
+let przygotowuje = false;
+
+async function wyslijStrone() {
+  const zapytaj = async (adres, tresc) => {
+    const o = await fetch(adres, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(tresc) });
+    if (!o.ok) throw new Error(await o.text());
+    return o.json();
+  };
+  przygotowuje = true;
+  $("wyslij").disabled = true;
+  $("wysylka-stan").textContent = "Przygotowuję stronę…";
+  let napis = "Nic nie wysłano.";
+  try {
+    await kolejkaOpisow;
+    if (D.zdjecia.some((z) => z.szkic)) throw new Error("najpierw zapisz opis zdjęcia, który się nie zapisał");
+    const { ile, adres, znak } = await zapytaj("api/przygotuj", {});
+    const pytanie = ile ? `Zdjęć: ${ile}. Każdy zobaczy je pod ${adres}. Wysłać?` : `Na mapie nie ma zdjęć. Wysłać pustą stronę pod ${adres}?`;
+    if (confirm(pytanie)) {
+      await zapytaj("api/wyslij", { znak });
+      napis = "";
+    }
+  } catch (e) {
+    napis = `Nie wysłano: ${e.message}`;
+  }
+  przygotowuje = false;
+  $("wyslij").disabled = false;
+  $("wysylka-stan").textContent = napis;
+  if (!napis) sprawdzSynchro();
+}
+
 async function sprawdzSynchro() {
   let stan;
   try {
@@ -405,6 +435,10 @@ async function sprawdzSynchro() {
     ? `Wspólna mapa: ${stan.blad}. Zmiany z tego komputera czekają na wysłanie.`
     : "Wspólna mapa: połączono.";
   $("nowe-zmiany").hidden = stan.zmiany === D.zmiany;
+  if (stan.wysylka && !przygotowuje) {
+    $("wyslij").disabled = stan.wysylka.trwa;
+    $("wysylka-stan").textContent = stan.wysylka.napis;
+  }
 }
 
 const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
@@ -546,6 +580,8 @@ if (D.edycja) {
   $("nowe-zmiany").addEventListener("click", przeladuj);
 }
 if (D.zmiany !== undefined) {
+  $("wysylka").hidden = false;
+  $("wyslij").addEventListener("click", wyslijStrone);
   sprawdzSynchro();
   setInterval(sprawdzSynchro, 4000);
 }

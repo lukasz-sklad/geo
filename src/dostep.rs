@@ -1,11 +1,15 @@
-//! Plik dostępu do wspólnej mapy (`dostep.json`): klucz konta technicznego, które widzi tylko jedno wiadro.
+//! Plik dostępu (`dostep.json`): klucz konta technicznego, które widzi tylko wiadro wspólnej mapy i może podmienić stronę.
 //! Dzięki niemu na komputerze nie trzeba ani programu gcloud, ani logowania.
 
 use aws_lc_rs::{rand::SystemRandom, signature};
 use base64::prelude::{Engine, BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAKS_PLIK: u64 = 64 * 1024 * 1024;
 
 const TOKENY: &str = "https://oauth2.googleapis.com/token";
 
@@ -26,14 +30,14 @@ pub fn znajdz() -> Result<Option<Dostep>, String> {
 }
 
 impl Dostep {
-    /// Podpisana prośba o token ważny godzinę, tylko do danych w Cloud Storage.
+    /// Podpisana prośba o token ważny godzinę, tylko do Cloud Storage i Firebase.
     fn prosba(&self, teraz: u64) -> Result<String, String> {
         let zly = "plik dostępu jest uszkodzony";
         let der: String = self.private_key.lines().filter(|l| !l.starts_with("-----")).map(str::trim).collect();
         let klucz = signature::RsaKeyPair::from_pkcs8(&BASE64_STANDARD.decode(der).map_err(|_| zly)?).map_err(|_| zly)?;
         let naglowek = serde_json::json!({ "alg": "RS256", "typ": "JWT", "kid": self.private_key_id });
         let tresc = serde_json::json!({
-            "iss": self.client_email, "scope": "https://www.googleapis.com/auth/devstorage.read_write",
+            "iss": self.client_email, "scope": "https://www.googleapis.com/auth/devstorage.read_write https://www.googleapis.com/auth/firebase",
             "aud": TOKENY, "iat": teraz, "exp": teraz + 3600,
         });
         let b64 = |j: serde_json::Value| BASE64_URL_SAFE_NO_PAD.encode(j.to_string());
@@ -57,6 +61,79 @@ impl Dostep {
         }
         let t = o.body_mut().read_to_vec().map_err(|e| e.to_string())?;
         Ok(serde_json::from_slice::<Odpowiedz>(&t).map_err(|_| "nieznana odpowiedź Google")?.access_token)
+    }
+}
+
+/// Token dostępu; `true` prosi o nowy, bo poprzedni wygasł.
+pub type Token = Box<dyn Fn(bool) -> Result<String, String> + Send + Sync>;
+
+pub fn token_google() -> Token {
+    let klient = klient();
+    let pamiec: Mutex<Option<String>> = Mutex::new(None);
+    Box::new(move |nowy| {
+        let mut p = pamiec.lock().map_err(|e| e.to_string())?;
+        if nowy {
+            *p = None;
+        }
+        if p.is_none() {
+            *p = Some(match znajdz()? {
+                Some(d) => d.token(&klient)?,
+                None => token_gcloud()?,
+            });
+        }
+        Ok(p.clone().unwrap_or_default())
+    })
+}
+
+fn token_gcloud() -> Result<String, String> {
+    let w = Command::new("gcloud")
+        .args(["auth", "print-access-token"])
+        .output()
+        .map_err(|_| "ten komputer nie ma jeszcze dostępu – połóż plik dostep.json obok programu")?;
+    if !w.status.success() {
+        return Err("zaloguj się do wspólnej mapy: gcloud auth login".into());
+    }
+    Ok(String::from_utf8_lossy(&w.stdout).trim().to_string())
+}
+
+fn klient() -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(120))).build().into()
+}
+
+/// Zapytania do Google z tokenem odnawianym, gdy wygaśnie.
+pub struct Google {
+    klient: ureq::Agent,
+    token: Token,
+}
+
+impl Google {
+    pub fn nowe(token: Token) -> Self {
+        Google { klient: klient(), token }
+    }
+
+    /// Kod odpowiedzi, numer wersji pliku (tylko Cloud Storage) i treść.
+    pub fn zapytaj(&self, metoda: &str, adres: &str, typ: &str, tresc: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+        let mut odnowiony = false;
+        loop {
+            let token = format!("Bearer {}", (self.token)(odnowiony)?);
+            let odp = match metoda {
+                "GET" => self.klient.get(adres).header("Authorization", &token).call(),
+                "PATCH" => self.klient.patch(adres).header("Authorization", &token).header("Content-Type", typ).send(tresc),
+                _ => self.klient.post(adres).header("Authorization", &token).header("Content-Type", typ).send(tresc),
+            };
+            let mut odp = odp.map_err(|e| format!("brak połączenia z Google ({e})"))?;
+            let kod = odp.status().as_u16();
+            if kod == 401 && !odnowiony {
+                odnowiony = true;
+                continue;
+            }
+            if matches!(kod, 401 | 403) {
+                return Err("Google odmówił: ten komputer nie ma do tego prawa".into());
+            }
+            let wersja = odp.headers().get("x-goog-generation").and_then(|w| w.to_str().ok()).unwrap_or("0").to_string();
+            let t = odp.body_mut().with_config().limit(MAKS_PLIK).read_to_vec().map_err(|e| format!("przerwane pobieranie ({e})"))?;
+            return Ok((kod, wersja, t));
+        }
     }
 }
 

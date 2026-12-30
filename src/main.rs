@@ -1,6 +1,7 @@
 //! Mapa Google ze zdjęć w folderach. Oryginały są tylko czytane.
 
 mod dostep;
+mod hosting;
 mod serwer;
 mod skan;
 mod stan;

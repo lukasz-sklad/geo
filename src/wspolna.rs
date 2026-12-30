@@ -3,7 +3,7 @@
 //! W wiadrze leży `mapa.json` i zmniejszone zdjęcia. Każdy komputer pamięta ostatnio uzgodnioną wersję (`baza`), więc
 //! wiadomo, kto co zmienił, i zmiany dają się połączyć. Zapis udaje się tylko wtedy, gdy nikt inny nie zapisał w międzyczasie.
 
-use crate::dostep;
+use crate::dostep::{token_google, Google, Token};
 use crate::skan::{obraz, WERSJE};
 use crate::stan::{self, Reczna, Stan, Ustawienia, Zdjecie};
 use crate::strona;
@@ -12,13 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
 
 const FORMAT: u32 = 1;
-const MAKS_PLIK: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 struct Wpis {
@@ -155,86 +152,23 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
 
 // ---- Wiadro ------------------------------------------------------------------------------------
 
-/// Token dostępu; `true` prosi o nowy, bo poprzedni wygasł.
-type Token = Box<dyn Fn(bool) -> Result<String, String> + Send + Sync>;
-
 pub struct Wiadro {
     adres: String,
     nazwa: String,
-    klient: ureq::Agent,
-    token: Token,
+    google: Google,
     /// Ostatnio pobrana wersja: niezmienionej nie pobieramy co chwilę od nowa.
     ostatnie: Mutex<Option<(String, Dane)>>,
 }
 
-fn token_google(klient: ureq::Agent) -> Token {
-    let pamiec: Mutex<Option<String>> = Mutex::new(None);
-    Box::new(move |nowy| {
-        let mut p = pamiec.lock().map_err(|e| e.to_string())?;
-        if nowy {
-            *p = None;
-        }
-        if p.is_none() {
-            *p = Some(match dostep::znajdz()? {
-                Some(d) => d.token(&klient)?,
-                None => token_gcloud()?,
-            });
-        }
-        Ok(p.clone().unwrap_or_default())
-    })
-}
-
-fn token_gcloud() -> Result<String, String> {
-    let w = Command::new("gcloud")
-        .args(["auth", "print-access-token"])
-        .output()
-        .map_err(|_| "ten komputer nie ma jeszcze dostępu do wspólnej mapy – połóż plik dostep.json obok programu")?;
-    if !w.status.success() {
-        return Err("zaloguj się do wspólnej mapy: gcloud auth login".into());
-    }
-    Ok(String::from_utf8_lossy(&w.stdout).trim().to_string())
-}
-
-fn klient() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(120))).build().into()
-}
-
 impl Wiadro {
     fn nowe(adres: &str, nazwa: &str, token: Token) -> Self {
-        Wiadro { adres: adres.into(), nazwa: nazwa.into(), klient: klient(), token, ostatnie: Mutex::new(None) }
-    }
-
-    /// Kod odpowiedzi, numer wersji pliku i treść.
-    fn zapytaj(&self, adres: &str, tresc: Option<&[u8]>) -> Result<(u16, String, Vec<u8>), String> {
-        let mut odnowiony = false;
-        loop {
-            let token = format!("Bearer {}", (self.token)(odnowiony)?);
-            let odp = match tresc {
-                None => self.klient.get(adres).header("Authorization", &token).call(),
-                Some(t) => {
-                    let typ = if t.starts_with(b"{") { "application/json" } else { "image/jpeg" };
-                    self.klient.post(adres).header("Authorization", &token).header("Content-Type", typ).send(t)
-                }
-            };
-            let mut odp = odp.map_err(|e| format!("brak połączenia ze wspólną mapą ({e})"))?;
-            let kod = odp.status().as_u16();
-            if kod == 401 && !odnowiony {
-                odnowiony = true;
-                continue;
-            }
-            if matches!(kod, 401 | 403) {
-                return Err("to konto nie ma dostępu do wspólnej mapy".into());
-            }
-            let wersja = odp.headers().get("x-goog-generation").and_then(|w| w.to_str().ok()).unwrap_or("0").to_string();
-            let t = odp.body_mut().with_config().limit(MAKS_PLIK).read_to_vec().map_err(|e| format!("przerwane pobieranie ({e})"))?;
-            return Ok((kod, wersja, t));
-        }
+        Wiadro { adres: adres.into(), nazwa: nazwa.into(), google: Google::nowe(token), ostatnie: Mutex::new(None) }
     }
 
     fn pobierz(&self, nazwa: &str, inna_niz: &str) -> Result<Option<(String, Vec<u8>)>, String> {
         let warunek = if inna_niz.is_empty() { String::new() } else { format!("&ifGenerationNotMatch={inna_niz}") };
         let adres = format!("{}/storage/v1/b/{}/o/{}?alt=media{warunek}", self.adres, self.nazwa, nazwa.replace('/', "%2F"));
-        match self.zapytaj(&adres, None)? {
+        match self.google.zapytaj("GET", &adres, "", &[])? {
             (200, wersja, t) => Ok(Some((wersja, t))),
             (304 | 404, ..) => Ok(None),
             (kod, ..) => Err(format!("wspólna mapa odpowiedziała błędem {kod} przy {nazwa}")),
@@ -249,7 +183,8 @@ impl Wiadro {
             self.nazwa,
             nazwa.replace('/', "%2F")
         );
-        match self.zapytaj(&adres, Some(tresc))? {
+        let typ = if nazwa.ends_with(".json") { "application/json" } else { "image/jpeg" };
+        match self.google.zapytaj("POST", &adres, typ, tresc)? {
             (200, ..) => Ok(true),
             (412, ..) => Ok(false),
             (kod, ..) => Err(format!("wspólna mapa odpowiedziała błędem {kod} przy {nazwa}")),
@@ -268,7 +203,7 @@ impl Wiadro {
 }
 
 pub fn wiadro(mapa: &Path) -> Result<Wiadro, String> {
-    Ok(Wiadro::nowe("https://storage.googleapis.com", &wczytaj(mapa)?.wiadro, token_google(klient())))
+    Ok(Wiadro::nowe("https://storage.googleapis.com", &wczytaj(mapa)?.wiadro, token_google()))
 }
 
 // ---- Synchronizacja ----------------------------------------------------------------------------
@@ -346,7 +281,7 @@ pub fn dolacz(mapa: &Path, nazwa: &str) -> Result<(), String> {
     if nazwa.len() < 3 || !nazwa.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)) {
         return Err(format!("zła nazwa wspólnej mapy: {nazwa}"));
     }
-    dolacz_do(mapa, &Wiadro::nowe("https://storage.googleapis.com", nazwa, token_google(klient())))
+    dolacz_do(mapa, &Wiadro::nowe("https://storage.googleapis.com", nazwa, token_google()))
 }
 
 fn dolacz_do(mapa: &Path, w: &Wiadro) -> Result<(), String> {

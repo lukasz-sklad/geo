@@ -28,6 +28,7 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 #bez-pozycji { border-top: 1px solid var(--linia); padding-top: 12px; }
 #pobierz { border-top: 1px solid var(--linia); margin: 0; padding: 12px 0; font-size: .875rem; color: var(--cichy); }
 #pobierz a { display: inline-block; padding: 4px 6px; }
+#wysylka { margin: 0 0 12px; font-size: .875rem; }
 #synchro, details { border-top: 1px solid var(--linia); margin: 0; padding: 12px 0; font-size: .875rem; }
 #synchro.blad { color: #ffb4a9; }
 summary { cursor: pointer; font-weight: 600; font-size: 1rem; }

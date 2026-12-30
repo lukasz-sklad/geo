@@ -1,7 +1,7 @@
 //! Edytor pozycji: strona mapy z zapisem, dostępna tylko z tego komputera.
 
 use crate::stan::{self, Punkt, Stan};
-use crate::{strona, wspolna};
+use crate::{strona, wspolna, wysylka};
 use serde::Deserialize;
 use std::fs;
 use std::io::Read;
@@ -40,6 +40,43 @@ struct Synchro {
     blad: Option<String>,
     /// Rośnie, gdy z internetu przyszły zmiany; strona porównuje go z numerem, z którym się wczytała.
     zmiany: u64,
+    wysylka: Wysylka,
+}
+
+#[derive(Default, Clone, serde::Serialize)]
+struct Wysylka {
+    trwa: bool,
+    napis: String,
+}
+
+#[derive(Deserialize)]
+struct Zgoda {
+    znak: String,
+}
+
+/// W tle, bo pierwsze wysłanie wielu zdjęć trwa minutami, a edytor ma dalej działać.
+fn wyslij_strone(e: &Edytor, znak: String) -> Result<Odpowiedz, String> {
+    let ustaw = |synchro: &Mutex<Synchro>, trwa, napis| {
+        synchro.lock().unwrap_or_else(|e| e.into_inner()).wysylka = Wysylka { trwa, napis };
+    };
+    {
+        let mut s = e.synchro.lock().map_err(|e| e.to_string())?;
+        if s.wysylka.trwa {
+            return Ok((409, "text/plain; charset=utf-8", "Strona jest już wysyłana".into()));
+        }
+        s.wysylka = Wysylka { trwa: true, napis: "Zaczynam wysyłać…".into() };
+    }
+    let (mapa, synchro) = (e.mapa.to_path_buf(), Arc::clone(&e.synchro));
+    std::thread::spawn(move || {
+        let napis = match wysylka::wyslij_gotowa(&mapa, &znak, &|p| ustaw(&synchro, true, p)) {
+            Ok(true) => "Strona wysłana. Klient widzi już nową wersję.".into(),
+            Ok(false) => "Mapa zmieniła się w międzyczasie. Nic nie wysłano, kliknij jeszcze raz.".into(),
+            Err(e) => format!("Nie wysłano: {e}"),
+        };
+        println!("{napis}");
+        ustaw(&synchro, false, napis);
+    });
+    Ok((200, "application/json", b"{}".to_vec()))
 }
 
 struct Edytor<'a> {
@@ -149,7 +186,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
     }
     let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
     match (r.method(), sciezka.as_str()) {
-        (Method::Post, adres @ ("/api/pozycje" | "/api/opis" | "/api/usun")) => {
+        (Method::Post, adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/przygotuj" | "/api/wyslij")) => {
             if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
                 return tekst(403, "Obca strona");
             }
@@ -164,6 +201,13 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                     return tekst(400, "Za długa nazwa albo tekst");
                 }
                 return zmien(e, std::slice::from_ref(&o.id), |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
+            }
+            if adres == "/api/przygotuj" {
+                return Ok((200, "application/json", serde_json::to_vec(&wysylka::przygotuj(mapa)?).map_err(|e| e.to_string())?));
+            }
+            if adres == "/api/wyslij" {
+                let Ok(z) = serde_json::from_slice::<Zgoda>(&t) else { return tekst(400, "Złe dane") };
+                return wyslij_strone(e, z.znak);
             }
             if adres == "/api/usun" {
                 let Ok(u) = serde_json::from_slice::<Usun>(&t) else { return tekst(400, "Złe dane") };
