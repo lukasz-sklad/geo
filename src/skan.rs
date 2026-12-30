@@ -60,8 +60,9 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     }
 
     // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
+    // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe.
     let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
-    let tutejsze = if wspolna { z_tego_komputera(&s) } else { s.zdjecia.clone() };
+    let tutejsze = if wspolna { z_tego_komputera(&s) } else { s.zdjecia.iter().chain(&s.usuniete).cloned().collect() };
     let znane: HashMap<&str, &Zdjecie> = tutejsze.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
     let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
 

@@ -62,6 +62,22 @@ function przelacznik(grupy, nazwa, ikona) {
   return l;
 }
 
+/** Edytor: usuwa z mapy cały folder razem z podfolderami. */
+function koszFolderu(nazwa, zdjecia) {
+  if (!D.edycja) return [];
+  const b = el("button", { type: "button", className: "kosz", title: "Usuń cały folder z mapy" });
+  b.innerHTML = KOSZ; // stały SVG
+  b.setAttribute("aria-label", `Usuń z mapy cały folder ${nazwa}`);
+  b.addEventListener("click", () => {
+    const pytanie = `Usunąć z mapy cały folder „${nazwa}”? Zdjęć: ${zdjecia.length}. Pliki na dysku zostaną, a folder przywrócisz w „Usunięte”.`;
+    if (confirm(pytanie)) usun(zdjecia.map((z) => z.id), true);
+  });
+  return [b];
+}
+const KOSZ = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>`;
+
+const nazwaFolderu = (z) => (z.pod ? `${z.kat} / ${z.pod}` : z.kat);
+
 function wierszGrupy(g, nazwa, wszystkie, klasa) {
   const zdjecia = wszystkie.filter((z) => z.lat != null);
   const ile = zdjecia.length === wszystkie.length ? `${zdjecia.length}` : `${zdjecia.length} z ${wszystkie.length}`;
@@ -72,7 +88,7 @@ function wierszGrupy(g, nazwa, wszystkie, klasa) {
     rozwiniete.has(g) ? rozwiniete.delete(g) : rozwiniete.add(g);
     rysujPanel();
   });
-  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b)];
+  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b, ...koszFolderu(nazwaFolderu(wszystkie[0]), wszystkie))];
   if (rozwiniete.has(g)) {
     w.push(
       zdjecia.length
@@ -100,7 +116,7 @@ function rysujPanel() {
       blok.append(...wierszGrupy(`${kat}/`, kat, pod.get(""), "glowna"));
     } else {
       const grupy = nazwy.map((n) => `${kat}/${n}`);
-      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false)));
+      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false), ...koszFolderu(kat, [...pod.values()].flat())));
       for (const n of nazwy) blok.append(...wierszGrupy(`${kat}/${n}`, n || "Pozostałe", pod.get(n), "pod"));
     }
     return blok;
@@ -181,7 +197,7 @@ function otworz(z) {
     $("e-tekst").value = tekst;
     pokazStanOpisu(z, "");
   }
-  $("kat").textContent = z.pod ? `${z.kat} / ${z.pod}` : z.kat;
+  $("kat").textContent = nazwaFolderu(z);
   $("wsp").textContent = `${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}`;
   $("google").href = `https://www.google.com/maps/search/?api=1&query=${z.lat},${z.lng}`;
   $("cofnij").hidden = !z.reczna;
@@ -310,7 +326,7 @@ function rysujBezPozycji() {
       if (g === folder) return [b];
       folder = g;
       const ile = lista.filter((x) => grupaZdjecia(x) === g).length;
-      return [el("h3", { textContent: `${z.pod ? `${z.kat} / ${z.pod}` : z.kat} (${ile})` }), b];
+      return [el("h3", { textContent: `${nazwaFolderu(z)} (${ile})` }), b];
     }),
   );
 }
@@ -361,7 +377,7 @@ async function zapisz(zdjecia, punkt) {
 async function usun(ids, usun) {
   try {
     await kolejkaOpisow; // opis wpisany tuż przed kliknięciem ma się jeszcze zapisać
-    if (D.zdjecia.some((z) => z.szkic && ids.includes(z.id))) throw new Error("jego opis nie jest zapisany. Zapisz go ponownie");
+    if (D.zdjecia.some((z) => z.szkic && ids.includes(z.id))) throw new Error("jest niezapisany opis. Zapisz go ponownie");
     const o = await fetch("api/usun", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -369,9 +385,14 @@ async function usun(ids, usun) {
     });
     if (!o.ok && o.status !== 409) throw new Error(await o.text());
     if (usun) zamknij();
+    if (o.status === 409) {
+      komunikat("Zdjęcia zmieniły się od otwarcia edytora, nic nie zmieniono. Odświeżam, spróbuj jeszcze raz…");
+      setTimeout(przeladuj, 2500);
+      return;
+    }
     przeladuj();
   } catch (e) {
-    komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} zdjęcia: ${e.message}`);
+    komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} ${ids.length > 1 ? "zdjęć" : "zdjęcia"}: ${e.message}`);
   }
 }
 
@@ -389,7 +410,20 @@ function rysujPowtorkiIUsuniete() {
   );
   $("usuniete").hidden = !D.usuniete.length;
   $("ile-usunietych").textContent = `(${D.usuniete.length})`;
-  $("lista-usunietych").replaceChildren(...D.usuniete.map((z) => opisana(z, () => usun([z.id], false))));
+  const foldery = new Map();
+  for (const z of D.usuniete) foldery.set(nazwaFolderu(z), [...(foldery.get(nazwaFolderu(z)) ?? []), z]);
+  $("lista-usunietych").replaceChildren(
+    ...[...foldery.keys()].sort(porownaj).flatMap((nazwa) => {
+      const zdjecia = foldery.get(nazwa).sort((a, b) => porownaj(a.nazwa, b.nazwa));
+      const b = el("button", { type: "button", className: "przycisk", textContent: "Przywróć folder" });
+      b.setAttribute("aria-label", `Przywróć na mapę cały folder ${nazwa}`);
+      b.addEventListener("click", () => usun(zdjecia.map((z) => z.id), false));
+      return [
+        el("div", { className: "wiersz usuniety" }, el("h3", { textContent: `${nazwa} (${zdjecia.length})` }), b),
+        el("div", { className: "siatka" }, ...zdjecia.map((z) => opisana(z, () => usun([z.id], false)))),
+      ];
+    }),
+  );
 }
 
 let przygotowuje = false;

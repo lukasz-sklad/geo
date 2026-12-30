@@ -40,7 +40,8 @@ pub fn dane_js(s: &Stan, u: &Ustawienia, edycja: bool) -> String {
         "tytul": u.tytul, "klucz": u.klucz_google, "edycja": edycja, "kolory": s.kolory, "zdjecia": zdjecia,
     });
     if edycja {
-        dane["usuniete"] = s.usuniete.iter().map(|z| json!({ "id": z.id, "nazwa": z.sciezka })).collect();
+        dane["usuniete"] =
+            s.usuniete.iter().map(|z| json!({ "id": z.id, "nazwa": z.sciezka, "kat": z.kategoria, "pod": z.podkategoria })).collect();
         dane["powtorki"] = json!(s.powtorki());
     }
     format!("window.DANE = {dane};\n")

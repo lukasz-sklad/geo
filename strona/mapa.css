@@ -16,9 +16,15 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 .wiersz svg { width: 18px; height: 24px; flex: none; }
 .glowna { font-weight: 600; }
 .pod { padding-left: 14px; }
-.rozwin { flex: none; white-space: nowrap; min-width: 44px; padding: 4px 6px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
+.rozwin { flex: none; white-space: nowrap; min-width: 40px; padding: 4px 2px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
 .rozwin::after { content: " ▸"; }
 .rozwin[aria-expanded="true"]::after { content: " ▾"; }
+.kosz { flex: none; margin: 0 -6px; padding: 6px; border-radius: 6px; color: var(--cichy); line-height: 0; }
+.wiersz .kosz svg { width: 18px; height: 18px; }
+.kosz:hover { background: #2c2c2c; color: #ffb4a9; }
+.usuniety { justify-content: space-between; margin-top: 8px; }
+.usuniety h3 { margin: 0; font-size: .9375rem; overflow-wrap: anywhere; }
+.usuniety button { flex: none; font-size: .875rem; padding: 4px 10px; }
 .rozwin:hover { background: #2c2c2c; }
 .siatka, #do-ustawienia { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px 0; }
 .mini { padding: 0; border-radius: 6px; overflow: hidden; aspect-ratio: 1; border: 3px solid transparent; }
