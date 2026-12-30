@@ -31,6 +31,7 @@ pub fn dane_js(s: &Stan, u: &Ustawienia, edycja: bool) -> String {
             if edycja {
                 d["reczna"] = s.reczna(z).is_some().into();
                 d["plik"] = z.nazwa().into();
+                d["sciezka"] = z.sciezka.as_str().into();
             }
             d
         })
@@ -154,7 +155,7 @@ fn kml(lista: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv, pole, xml};
+    use super::{csv, dane_js, pole, xml};
     use crate::stan::{Stan, Ustawienia};
 
     #[test]
@@ -168,6 +169,7 @@ mod tests {
         let u = Ustawienia { projekt_firebase: "geo-test".into(), ..Default::default() };
         let t = csv(&[(&s.zdjecia[0], crate::stan::Punkt::poprawny(52.1, 21.25).unwrap())], &u, &s);
         assert!(t.starts_with('\u{feff}'));
+        assert!(dane_js(&s, &u, true).contains("\"sciezka\":\"Ławki/1.jpg\""));
         assert_eq!(
             t.lines().nth(1).unwrap(),
             "\"1.jpg\";\"\";\"Ławki\";\"\";52,100000;21,250000;\"2022-12-09 13:49:59\";\"https://geo-test.web.app/zdjecia/ab.jpg\""
@@ -185,5 +187,17 @@ mod tests {
     #[test]
     fn xml_bez_niedozwolonych_znakow() {
         assert_eq!(xml("a\u{b}b\u{0}c\u{ffff}\n<ł>"), "a b c \n&lt;ł&gt;");
+    }
+
+    #[test]
+    fn sciezka_tylko_w_edytorze() {
+        let s: Stan = serde_json::from_value(serde_json::json!({
+            "kolory": {}, "reczne": [],
+            "zdjecia": [{ "id": "ab", "sciezka": "Tajny folder/A/B/1.jpg", "kategoria": "A", "podkategoria": "", "czas": null,
+                "gps": { "lat": 52.0, "lng": 21.0 }, "rozmiar": 1, "zmieniony": null }],
+        }))
+        .unwrap();
+        let strona = dane_js(&s, &Ustawienia::default(), false);
+        assert!(strona.contains("\"id\":\"ab\"") && !strona.contains("sciezka") && !strona.contains("Tajny"));
     }
 }

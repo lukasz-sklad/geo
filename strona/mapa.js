@@ -411,7 +411,7 @@ function przeladuj() {
     const [pola, znane] = [opisZPol(), teraz.szkic ?? zapisanyOpis(teraz)];
     if (pola.nazwa !== znane.nazwa || pola.tekst !== znane.tekst) teraz.szkic = pola; // jeszcze w polu
   }
-  const szkice = D.zdjecia.filter((z) => z.szkic).map(({ id, kat, pod, plik, szkic }) => ({ id, kat, pod, plik, ...szkic }));
+  const szkice = D.zdjecia.filter((z) => z.szkic).map(({ id, sciezka, szkic }) => ({ id, sciezka, ...szkic }));
   try {
     if (szkice.length) sessionStorage.setItem("szkice", JSON.stringify(szkice));
   } catch {
@@ -430,10 +430,10 @@ function przywrocSzkice() {
   } catch {}
   const zgubione = [];
   let pierwsze = null;
-  for (const { id, kat, pod, plik, nazwa, tekst } of szkice) {
-    const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.kat === kat && x.pod === pod && x.plik === plik);
+  for (const { id, sciezka, nazwa, tekst } of szkice) {
+    const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.sciezka === sciezka);
     if (z?.lat == null) {
-      zgubione.push(`${plik}: ${[nazwa, tekst].filter(Boolean).join(", ")}`);
+      zgubione.push(`${sciezka}: ${[nazwa, tekst].filter(Boolean).join(", ")}`);
       continue;
     }
     z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
