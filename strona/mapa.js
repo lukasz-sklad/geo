@@ -427,6 +427,7 @@ function rysujPowtorkiIUsuniete() {
 }
 
 let przygotowuje = false;
+let napisSerwera; // nowy napis pokazujemy raz, żeby stary nie zakrył wyniku ostatniej próby
 
 async function wyslijStrone() {
   const zapytaj = async (adres, tresc) => {
@@ -446,6 +447,7 @@ async function wyslijStrone() {
     if (confirm(pytanie)) {
       await zapytaj("api/wyslij", { znak });
       napis = "";
+      napisSerwera = undefined;
     }
   } catch (e) {
     napis = `Nie wysłano: ${e.message}`;
@@ -471,7 +473,7 @@ async function sprawdzSynchro() {
   $("nowe-zmiany").hidden = stan.zmiany === D.zmiany;
   if (stan.wysylka && !przygotowuje) {
     $("wyslij").disabled = stan.wysylka.trwa;
-    $("wysylka-stan").textContent = stan.wysylka.napis;
+    if (stan.wysylka.napis !== napisSerwera) $("wysylka-stan").textContent = napisSerwera = stan.wysylka.napis;
   }
 }
 

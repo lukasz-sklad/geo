@@ -6,6 +6,7 @@ use serde::Deserialize;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,11 +36,9 @@ struct Usun {
 }
 
 /// Wynik ostatniej synchronizacji, pokazywany w edytorze.
-#[derive(Default, Clone, serde::Serialize)]
+#[derive(Default, Clone)]
 struct Synchro {
     blad: Option<String>,
-    /// Rośnie, gdy z internetu przyszły zmiany; strona porównuje go z numerem, z którym się wczytała.
-    zmiany: u64,
     wysylka: Wysylka,
 }
 
@@ -95,7 +94,6 @@ fn uruchom_synchronizacje(mapa: &Path, synchro: Arc<Mutex<Synchro>>) -> Result<S
     let raz = move || {
         let w = wspolna::synchronizuj(&mapa, &wiadro);
         let mut s = synchro.lock().unwrap_or_else(|e| e.into_inner());
-        s.zmiany += u64::from(matches!(w, Ok(true)));
         let blad = w.err();
         if blad != s.blad {
             println!("{}", blad.as_ref().map_or("Wspólna mapa: połączono.".into(), |b| format!("Wspólna mapa: {b}")));
@@ -130,23 +128,35 @@ pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> 
         let otworz = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         let _ = std::process::Command::new(otworz).arg(format!("http://localhost:{port}/")).spawn();
     }
-    for mut r in serwer.incoming_requests() {
-        let (kod, typ, tresc) = obsluz(&edytor, &mut r).unwrap_or_else(|e| {
-            eprintln!("Błąd: {e}");
-            (500, "text/plain; charset=utf-8", e.into_bytes())
-        });
-        let mut odp = Response::from_data(tresc).with_status_code(kod);
-        for (n, w) in [
-            ("Content-Type", typ),
-            ("Cache-Control", "no-store"),
-            ("X-Content-Type-Options", "nosniff"),
-            ("Cross-Origin-Resource-Policy", "same-origin"),
-        ] {
-            odp.add_header(Header::from_bytes(n, w).expect("stały nagłówek"));
+    let edytor = &edytor;
+    std::thread::scope(|watki| {
+        for r in serwer.incoming_requests() {
+            // Przygotowanie strony czeka na internet, a w tym czasie opisy i pozycje mają się dalej zapisywać.
+            if r.url() == "/api/przygotuj" {
+                watki.spawn(move || odpowiedz(edytor, r));
+            } else {
+                odpowiedz(edytor, r);
+            }
         }
-        let _ = r.respond(odp);
-    }
+    });
     Ok(())
+}
+
+fn odpowiedz(e: &Edytor, mut r: Request) {
+    let (kod, typ, tresc) = obsluz(e, &mut r).unwrap_or_else(|e| {
+        eprintln!("Błąd: {e}");
+        (500, "text/plain; charset=utf-8", e.into_bytes())
+    });
+    let mut odp = Response::from_data(tresc).with_status_code(kod);
+    for (n, w) in [
+        ("Content-Type", typ),
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Cross-Origin-Resource-Policy", "same-origin"),
+    ] {
+        odp.add_header(Header::from_bytes(n, w).expect("stały nagłówek"));
+    }
+    let _ = r.respond(odp);
 }
 
 fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
@@ -225,7 +235,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
         }
         (Method::Get, "/dane.js") => {
             // Numer zmian przed danymi: zmiana w trakcie da najwyżej zbędne odświeżenie, a nie przeoczenie.
-            let zmiany = e.synchro.lock().map_err(|e| e.to_string())?.zmiany;
+            let zmiany = wspolna::ZMIANY.load(Ordering::Relaxed);
             let mut js = strona::dane_js(&stan::wczytaj(mapa)?, &stan::ustawienia(mapa)?, true);
             if e.budzik.is_some() {
                 js += &format!("window.DANE.zmiany = {zmiany};\n");
@@ -234,7 +244,10 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
         }
         (Method::Get, "/api/synchro") => {
             let s = e.synchro.lock().map_err(|e| e.to_string())?.clone();
-            Ok((200, "application/json", serde_json::to_vec(&s).map_err(|e| e.to_string())?))
+            // Strona porównuje numer zmian z tym, z którym się wczytała.
+            let zmiany = wspolna::ZMIANY.load(Ordering::Relaxed);
+            let o = serde_json::json!({ "blad": s.blad, "wysylka": s.wysylka, "zmiany": zmiany });
+            Ok((200, "application/json", o.to_string().into_bytes()))
         }
         (Method::Get, s) => {
             let s = if s == "/" { "index.html" } else { &s[1..] };

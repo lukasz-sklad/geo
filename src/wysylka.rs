@@ -3,10 +3,11 @@
 use crate::dostep::{self, token_google, Google};
 use crate::skan::WERSJE;
 use crate::{hosting, stan, strona, wspolna};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Trafia do adresu i do argumentów polecenia, więc tylko dozwolone znaki identyfikatora projektu Google.
@@ -44,14 +45,28 @@ fn zamroz(mapa: &Path) -> Result<(), String> {
 pub struct Gotowa {
     pub ile: usize,
     pub adres: String,
-    /// Projekt i skrót spisu zdjęć. Zgoda dotyczy dokładnie tej zawartości.
+    /// Projekt i skrót wszystkich plików. Zgoda dotyczy dokładnie tej zawartości.
     pub znak: String,
 }
 
 fn znak(strona: &Path, projekt: &str) -> Result<String, String> {
-    let plik = strona.join("dane.js");
-    let t = fs::read(&plik).map_err(|e| format!("{}: {e}", plik.display()))?;
-    Ok(format!("{projekt}-{:x}", Sha256::digest(t)))
+    let mut pliki = Vec::new();
+    for f in [""].into_iter().chain(WERSJE.iter().map(|w| w.0)) {
+        let folder = strona.join(f);
+        for p in fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+            let p = p.map_err(|e| e.to_string())?;
+            if p.path().is_file() {
+                pliki.push((format!("{f}/{}", p.file_name().to_string_lossy()), p.path()));
+            }
+        }
+    }
+    pliki.sort();
+    let skrot = |(n, p): &(String, PathBuf)| {
+        let t = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok(format!("{:x} {n}\n", Sha256::digest(t)))
+    };
+    let spis = pliki.par_iter().map(skrot).collect::<Result<String, String>>()?;
+    Ok(format!("{projekt}-{:x}", Sha256::digest(spis)))
 }
 
 fn blokada(mapa: &Path) -> Result<fs::File, String> {
@@ -95,8 +110,11 @@ pub fn wyslij_gotowa(mapa: &Path, zgoda: &str, postep: &(dyn Fn(String) + Sync))
     let _wysylka = blokada(mapa)?;
     uzgodnij(mapa)?;
     let projekt = projekt(mapa)?;
-    if znak(&mapa.join("strona"), &projekt)? != zgoda || znak(&mapa.join(KOPIA), &projekt)? != zgoda {
-        return Ok(false);
+    {
+        let _blokada = stan::zablokuj(mapa)?; // edytor nie podmienia plików w trakcie liczenia
+        if znak(&mapa.join("strona"), &projekt)? != zgoda || znak(&mapa.join(KOPIA), &projekt)? != zgoda {
+            return Ok(false);
+        }
     }
     if dostep::znajdz()?.is_some() {
         let g = Google::nowe(token_google());
@@ -158,7 +176,7 @@ fn firebase_tools(mapa: &Path, projekt: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{poprawny_projekt, zamroz, KOPIA};
+    use super::{poprawny_projekt, zamroz, znak, KOPIA};
     use std::fs;
 
     #[test]
@@ -170,7 +188,13 @@ mod tests {
         let dane = m.join("strona/dane.js");
         crate::stan::zapisz_plik(&dane, b"stare").unwrap();
         fs::write(m.join("strona/zdjecia/a.jpg"), "a").unwrap();
+        fs::write(m.join("strona/mapa.kml"), "stary adres").unwrap();
         zamroz(&m).unwrap();
+        // Zgoda obejmuje każdy wysyłany plik, nie tylko spis zdjęć.
+        let z = |f: &str| znak(&m.join(f), "geo-mapa-2027").unwrap();
+        assert_eq!(z("strona"), z(KOPIA));
+        crate::stan::zapisz_plik(&m.join("strona/mapa.kml"), b"nowy adres").unwrap();
+        assert_ne!(z("strona"), z(KOPIA));
         crate::stan::zapisz_plik(&dane, b"nowe").unwrap();
         fs::remove_file(m.join("strona/zdjecia/a.jpg")).unwrap();
         assert_eq!(fs::read(m.join(KOPIA).join("dane.js")).unwrap(), b"stare");

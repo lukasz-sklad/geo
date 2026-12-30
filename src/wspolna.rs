@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const FORMAT: u32 = 1;
@@ -41,6 +41,16 @@ struct Polaczenie {
     /// Zapisane zmiany z internetu, których nie ma jeszcze na stronie: poprzednie budowanie się nie udało.
     #[serde(default)]
     przebuduj: bool,
+    /// Uzgodnione z wiadrem, ale może jeszcze nie wpisane do mapy. Bez tego po przerwaniu programu wartość
+    /// przyjęta z internetu wyglądałaby jak nasza zmiana i zastąpiłaby nowszą.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    w_toku: Option<WToku>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WToku {
+    nasze: Dane,
+    razem: Dane,
 }
 
 fn plik(mapa: &Path) -> PathBuf {
@@ -111,7 +121,8 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         let b = baza.and_then(|b| b.zdjecia.get(id));
         let razem = match (zdjecia.remove(id), b) {
             (None, _) => n.clone(),
-            (Some(z), None) => z,
+            // Usunięcie po dowolnej stronie wygrywa z samym dodaniem tego samego pliku.
+            (Some(z), None) => Wpis { usuniete: z.usuniete || n.usuniete, ..z },
             // Osobno, bo samo przeniesienie pliku nie może cofnąć usunięcia przez drugą osobę.
             (Some(z), Some(b)) => {
                 Wpis { zdjecie: wybierz(&b.zdjecie, n.zdjecie.clone(), z.zdjecie), usuniete: wybierz(&b.usuniete, n.usuniete, z.usuniete) }
@@ -232,13 +243,51 @@ fn przenies(ids: &[&String], co: &str, praca: impl Fn(&str, &str) -> Result<(), 
     })
 }
 
+/// Ile razy przyszły zmiany z internetu, bez względu na to, kto uruchomił synchronizację: edytor czy wysyłanie strony.
+pub static ZMIANY: AtomicU64 = AtomicU64::new(0);
+
+/// Wpisuje do mapy wynik zapisany w `w_toku`. Po przerwaniu w dowolnym miejscu można to bezpiecznie powtórzyć:
+/// wartość sprzed synchronizacji i wartość już przyjęta dają ten sam wynik, a nowsza zmiana z edytora zostaje.
+fn dokoncz(mapa: &Path) -> Result<bool, String> {
+    let _blokada = stan::zablokuj(mapa)?;
+    let mut p = wczytaj(mapa)?;
+    let mut s = stan::wczytaj(mapa)?;
+    if let Some(t) = &p.w_toku {
+        let teraz = Dane::z(&s, stan::ustawienia(mapa)?);
+        let koniec = polacz(Some(&t.nasze), &teraz, &t.razem);
+        if koniec != teraz {
+            p.przebuduj = true;
+            zapisz(mapa, &p)?;
+            if koniec.ustawienia != teraz.ustawienia {
+                stan::zapisz_ustawienia(mapa, &koniec.ustawienia)?;
+            }
+            koniec.wpisz(&mut s);
+            s.nadaj_kolory();
+            stan::zapisz(mapa, &s)?;
+        }
+    }
+    if let Some(t) = p.w_toku.take() {
+        p.baza = Some(t.razem);
+        zapisz(mapa, &p)?;
+    }
+    if !p.przebuduj && mapa.join("strona/dane.js").exists() {
+        return Ok(false);
+    }
+    strona::buduj(mapa, &s)?;
+    p.przebuduj = false;
+    zapisz(mapa, &p)?;
+    ZMIANY.fetch_add(1, Ordering::Relaxed);
+    Ok(true)
+}
+
 /// Uzgadnia mapę z wiadrem. `true`: z internetu przyszło coś nowego.
 pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
     let jedna = fs::File::create(mapa.join("blokada-synchronizacji")).map_err(|e| e.to_string())?;
     jedna.lock().map_err(|e| e.to_string())?;
 
+    let odzyskane = wczytaj(mapa)?.w_toku.is_some() && dokoncz(mapa)?;
     for _ in 0..8 {
-        let Polaczenie { baza, przebuduj, .. } = wczytaj(mapa)?;
+        let baza = wczytaj(mapa)?.baza;
         let nasze = {
             let _blokada = stan::zablokuj(mapa)?;
             Dane::z(&stan::wczytaj(mapa)?, stan::ustawienia(mapa)?)
@@ -264,31 +313,11 @@ pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
             continue; // ktoś zapisał przed nami: łączymy jeszcze raz z jego wersją
         }
 
-        let _blokada = stan::zablokuj(mapa)?;
-        let (mut s, u) = (stan::wczytaj(mapa)?, stan::ustawienia(mapa)?);
-        // W trakcie wysyłania edytor mógł zapisać kolejną zmianę; pójdzie do internetu w następnym przebiegu.
-        let teraz = Dane::z(&s, u);
-        let koniec = polacz(Some(&nasze), &teraz, &razem);
-        let przyszlo = koniec != teraz;
-        let wiadro = w.nazwa.clone();
-        let przebuduj = przebuduj || przyszlo || !mapa.join("strona/dane.js").exists();
-        if przyszlo {
-            zapisz(mapa, &Polaczenie { wiadro: wiadro.clone(), baza, przebuduj })?;
-            if koniec.ustawienia != teraz.ustawienia {
-                stan::zapisz_ustawienia(mapa, &koniec.ustawienia)?;
-            }
-            koniec.wpisz(&mut s);
-            s.nadaj_kolory();
-            stan::zapisz(mapa, &s)?;
+        if baza.as_ref() != Some(&razem) || nasze != razem {
+            let _blokada = stan::zablokuj(mapa)?;
+            zapisz(mapa, &Polaczenie { w_toku: Some(WToku { nasze, razem }), ..wczytaj(mapa)? })?;
         }
-        let mut polaczenie = Polaczenie { wiadro, baza: Some(razem), przebuduj };
-        zapisz(mapa, &polaczenie)?;
-        if przebuduj {
-            strona::buduj(mapa, &s)?;
-            polaczenie.przebuduj = false;
-            zapisz(mapa, &polaczenie)?;
-        }
-        return Ok(przebuduj);
+        return Ok(dokoncz(mapa)? || odzyskane);
     }
     Err("ktoś ciągle zapisuje wspólną mapę – spróbuję ponownie za chwilę".into())
 }
@@ -315,7 +344,7 @@ fn dolacz_do(mapa: &Path, w: &Wiadro) -> Result<(), String> {
         }
         stan::zapisz(mapa, &s)?;
         if !jest(mapa) {
-            zapisz(mapa, &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false })?;
+            zapisz(mapa, &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false, w_toku: None })?;
         }
     }
     synchronizuj(mapa, w).map(|_| ())
@@ -522,6 +551,35 @@ mod tests {
         fs::write(b.join("strona/dane.js"), "stare").unwrap();
         assert!(synchronizuj(&b, &wb).unwrap());
         assert!(!synchronizuj(&b, &wb).unwrap());
+
+        // Program przerwany przed wpisaniem zmian do mapy (false) albo tuż po nim (true): nowsza zmiana A zostaje.
+        let nazwa = |m: &Path| stan::wczytaj(m).unwrap().reczne.iter().find(|r| r.id == cztery).unwrap().nazwa.clone();
+        for po_wpisaniu in [false, true] {
+            let stare = wczytaj(&b).unwrap().baza.unwrap();
+            let stan_przed = fs::read(b.join("stan.json")).unwrap();
+            zmien(&a, |s| s.opisz(&cztery, "druga", ""));
+            synchronizuj(&a, &wa).unwrap();
+            synchronizuj(&b, &wb).unwrap();
+            let razem = wczytaj(&b).unwrap().baza.unwrap();
+            if !po_wpisaniu {
+                fs::write(b.join("stan.json"), stan_przed).unwrap();
+            }
+            let w_toku = Some(WToku { nasze: stare.clone(), razem });
+            zapisz(&b, &Polaczenie { baza: Some(stare), w_toku, ..wczytaj(&b).unwrap() }).unwrap();
+            zmien(&a, |s| s.opisz(&cztery, "trzecia", ""));
+            synchronizuj(&a, &wa).unwrap();
+            synchronizuj(&b, &wb).unwrap();
+            synchronizuj(&a, &wa).unwrap();
+            assert_eq!((nazwa(&a), nazwa(&b)), ("trzecia".into(), "trzecia".into()), "{po_wpisaniu}");
+        }
+
+        // Ten sam plik dodany u obu przed synchronizacją: usunięcie zostaje, kto by go nie zrobił.
+        let d = |m: &Path| Dane::z(&stan::wczytaj(m).unwrap(), Ustawienia::default());
+        let jest = d(&a);
+        let mut bez = jest.clone();
+        bez.zdjecia.get_mut(&cztery).unwrap().usuniete = true;
+        assert!(polacz(None, &bez, &jest).zdjecia[&cztery].usuniete);
+        assert!(polacz(None, &jest, &bez).zdjecia[&cztery].usuniete);
     }
 
     #[test]
