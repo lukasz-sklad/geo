@@ -1,0 +1,494 @@
+"use strict";
+// Nazwy folderów i plików trafiają na stronę wyłącznie przez textContent, nigdy przez innerHTML.
+
+const D = window.DANE;
+const $ = (id) => document.getElementById(id);
+const porownaj = new Intl.Collator("pl", { numeric: true }).compare;
+// Bez rozszerzenia, żeby „Doniczki.jpg” było przed „Doniczki-2.jpg”.
+const porownajNazwy = (a, b) => porownaj(a.nazwa.replace(/\.\w+$/, ""), b.nazwa.replace(/\.\w+$/, ""));
+const grupaZdjecia = (z) => `${z.kat}/${z.pod}`;
+
+let mapa, klaster;
+let pinezki = new Map(); // "grupa|lat|lng" -> { marker, grupa, zdjecia }
+const ukryte = new Set();
+const rozwiniete = new Set();
+const wybrane = new Set(); // edytor: zdjęcia czekające na kliknięcie w mapę
+let ostatnioWybrane = null;
+let otwarte = null; // { zdjecia, i }
+
+function el(nazwa, wlasciwosci = {}, ...dzieci) {
+  const e = Object.assign(document.createElement(nazwa), wlasciwosci);
+  e.append(...dzieci);
+  return e;
+}
+
+function pinezkaSvg(kolor) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="40" viewBox="0 0 30 40"><path d="M15 1C7 1 1 7 1 15c0 10 14 24 14 24s14-14 14-24C29 7 23 1 15 1z" fill="${kolor}" stroke="#fff" stroke-width="2"/><circle cx="15" cy="15" r="5" fill="#fff"/></svg>`;
+}
+const kolorGrupy = (g) => (/^#[0-9a-f]{6}$/i.test(D.kolory[g]) ? D.kolory[g] : "#666666");
+const ikonaUrl = (g) => "data:image/svg+xml," + encodeURIComponent(pinezkaSvg(kolorGrupy(g)));
+
+function komunikat(tekst) {
+  $("komunikat").textContent = tekst;
+  $("komunikat").hidden = !tekst;
+}
+
+// ---- Panel -------------------------------------------------------------------------------------
+
+function miniatura(z, klik) {
+  const img = el("img", { src: `miniatury/${z.id}.jpg`, loading: "lazy", alt: z.nazwa });
+  const b = el("button", { type: "button", className: "mini", title: z.nazwa }, img);
+  b.addEventListener("click", klik);
+  return b;
+}
+
+function przelacznik(grupy, nazwa, ikona) {
+  const pole = el("input", { type: "checkbox" });
+  const widoczne = grupy.filter((g) => !ukryte.has(g)).length;
+  pole.checked = widoczne > 0;
+  pole.indeterminate = widoczne > 0 && widoczne < grupy.length;
+  pole.addEventListener("change", () => {
+    for (const g of grupy) pole.checked ? ukryte.delete(g) : ukryte.add(g);
+    rysujPanel();
+    pokazWidoczne();
+  });
+  const l = el("label", {}, pole);
+  if (ikona) {
+    const p = el("span");
+    p.innerHTML = pinezkaSvg(kolorGrupy(grupy[0])); // stały SVG, kolor sprawdzony wyrażeniem
+    l.append(p.firstChild);
+  }
+  l.append(nazwa);
+  return l;
+}
+
+function wierszGrupy(g, nazwa, wszystkie, klasa) {
+  const zdjecia = wszystkie.filter((z) => z.lat != null);
+  const ile = zdjecia.length === wszystkie.length ? `${zdjecia.length}` : `${zdjecia.length} z ${wszystkie.length}`;
+  const b = el("button", { type: "button", className: "rozwin", textContent: ile });
+  b.setAttribute("aria-label", `${nazwa}: pokaż zdjęcia na mapie (${ile})`);
+  b.setAttribute("aria-expanded", rozwiniete.has(g));
+  b.addEventListener("click", () => {
+    rozwiniete.has(g) ? rozwiniete.delete(g) : rozwiniete.add(g);
+    rysujPanel();
+  });
+  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b)];
+  if (rozwiniete.has(g)) {
+    w.push(
+      zdjecia.length
+        ? el("div", { className: "siatka" }, ...zdjecia.map((z) => miniatura(z, () => pokazNaMapie(z))))
+        : el("p", { className: "pusto", textContent: "Żadne zdjęcie nie ma jeszcze pozycji. Ustawisz je niżej." }),
+    );
+  }
+  return w;
+}
+
+function rysujPanel() {
+  const drzewo = new Map();
+  // W edytorze widać wszystkie foldery, także te bez żadnej pozycji. Publiczna strona ma tylko zdjęcia z pozycją.
+  for (const z of D.zdjecia) {
+    if (!drzewo.has(z.kat)) drzewo.set(z.kat, new Map());
+    const pod = drzewo.get(z.kat);
+    if (!pod.has(z.pod)) pod.set(z.pod, []);
+    pod.get(z.pod).push(z);
+  }
+  const bloki = [...drzewo.keys()].sort(porownaj).map((kat) => {
+    const pod = drzewo.get(kat);
+    const nazwy = [...pod.keys()].sort(porownaj);
+    const blok = el("div", { className: "kategoria" });
+    if (nazwy.length === 1 && nazwy[0] === "") {
+      blok.append(...wierszGrupy(`${kat}/`, kat, pod.get(""), "glowna"));
+    } else {
+      const grupy = nazwy.map((n) => `${kat}/${n}`);
+      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false)));
+      for (const n of nazwy) blok.append(...wierszGrupy(`${kat}/${n}`, n || "Pozostałe", pod.get(n), "pod"));
+    }
+    return blok;
+  });
+  $("kategorie").replaceChildren(...bloki);
+  if (D.edycja) rysujBezPozycji();
+}
+
+// ---- Mapa --------------------------------------------------------------------------------------
+
+/** Zdjęcia z tego samego miejsca i grupy to jedna pinezka, inaczej zasłaniałyby się nawzajem. */
+function rysujPinezki() {
+  for (const p of pinezki.values()) p.marker.setMap(null);
+  pinezki = new Map();
+  for (const z of D.zdjecia) {
+    if (z.lat == null) continue;
+    const klucz = `${grupaZdjecia(z)}|${z.lat}|${z.lng}`;
+    if (!pinezki.has(klucz)) pinezki.set(klucz, { grupa: grupaZdjecia(z), zdjecia: [] });
+    pinezki.get(klucz).zdjecia.push(z);
+  }
+  for (const p of pinezki.values()) {
+    const z = p.zdjecia[0];
+    p.marker = new google.maps.Marker({
+      position: { lat: z.lat, lng: z.lng },
+      icon: { url: ikonaUrl(p.grupa), scaledSize: new google.maps.Size(30, 40), anchor: new google.maps.Point(15, 39) },
+      title: p.zdjecia.length > 1 ? `${z.nazwa} i ${p.zdjecia.length - 1} więcej` : z.nazwa,
+      draggable: D.edycja,
+    });
+    p.marker.addListener("click", () => otworz(p.zdjecia[0]));
+    p.marker.addListener("dragend", (e) => zapisz(p.zdjecia, { lat: e.latLng.lat(), lng: e.latLng.lng() }));
+  }
+  pokazWidoczne();
+}
+
+function pokazWidoczne() {
+  if (!mapa) return;
+  klaster.clearMarkers(true);
+  klaster.addMarkers([...pinezki.values()].filter((p) => !ukryte.has(p.grupa)).map((p) => p.marker));
+}
+
+function dopasujWidok() {
+  const b = new google.maps.LatLngBounds();
+  for (const p of pinezki.values()) b.extend(p.marker.getPosition());
+  if (b.isEmpty()) return;
+  mapa.fitBounds(b, 60);
+  google.maps.event.addListenerOnce(mapa, "idle", () => mapa.getZoom() > 18 && mapa.setZoom(18));
+}
+
+function pokazNaMapie(z) {
+  const g = grupaZdjecia(z);
+  if (ukryte.delete(g)) {
+    rysujPanel();
+    pokazWidoczne();
+  }
+  otworz(z);
+  if (!mapa) return;
+  mapa.setZoom(Math.max(mapa.getZoom(), 18));
+}
+
+// ---- Karta zdjęcia -----------------------------------------------------------------------------
+
+/** Strzałki przechodzą przez wszystkie zdjęcia z tego samego folderu, które są na mapie. */
+function otworz(z) {
+  const zdjecia = D.zdjecia.filter((x) => x.lat != null && grupaZdjecia(x) === grupaZdjecia(z));
+  const i = zdjecia.indexOf(z);
+  otwarte = { zdjecia, i };
+  $("foto").src = `zdjecia/${z.id}.jpg`;
+  $("foto").alt = z.nazwa;
+  $("pelne").href = `zdjecia/${z.id}.jpg`;
+  $("nazwa").textContent = z.nazwa;
+  $("tekst").textContent = z.tekst;
+  $("tekst").hidden = D.edycja || !z.tekst;
+  $("edycja").hidden = !D.edycja;
+  if (D.edycja) {
+    const { nazwa, tekst } = z.szkic ?? zapisanyOpis(z);
+    $("e-nazwa").value = nazwa;
+    $("e-nazwa").placeholder = z.plik;
+    $("e-tekst").value = tekst;
+    pokazStanOpisu(z, "");
+  }
+  $("kat").textContent = z.pod ? `${z.kat} / ${z.pod}` : z.kat;
+  $("wsp").textContent = `${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}`;
+  $("google").href = `https://www.google.com/maps/search/?api=1&query=${z.lat},${z.lng}`;
+  $("cofnij").hidden = !z.reczna;
+  $("strzalki").hidden = zdjecia.length < 2;
+  $("ktore").textContent = `${i + 1} z ${zdjecia.length}`;
+  $("karta").hidden = false;
+  // Karta zmniejsza mapę i mogłaby zasłonić pinezkę.
+  if (mapa) requestAnimationFrame(() => mapa.panTo({ lat: z.lat, lng: z.lng }));
+}
+
+function zamknij() {
+  otwarte = null;
+  $("karta").hidden = true;
+}
+
+function przesun(o) {
+  if (!otwarte) return;
+  const n = otwarte.zdjecia.length;
+  otworz(otwarte.zdjecia[(otwarte.i + o + n) % n]);
+}
+
+// Wysokość karty w procentach okna. Zapamiętana w tej przeglądarce, osobno dla każdego oglądającego.
+let wysokosc = null; // wybrana przez oglądającego; null: domyślna z mapa.css
+
+function ustawWysokosc(procent, zapamietaj) {
+  wysokosc = ograniczWysokosc(procent);
+  if (zapamietaj) pamiec(wysokosc);
+}
+
+/** Bez zmiany wybranej wielkości, żeby wróciła, gdy okno znowu będzie większe. */
+function ograniczWysokosc(procent) {
+  const okno = document.documentElement.clientHeight;
+  const najwiecej = Math.min(80, (100 * ($("mapa").parentElement.clientHeight - 110)) / okno); // mapa nie znika
+  const p = Math.round(Math.max(20, Math.min(najwiecej, procent)) * 10) / 10;
+  document.documentElement.style.setProperty("--karta", `${p}dvh`);
+  $("uchwyt").setAttribute("aria-valuenow", Math.round(p));
+  return p;
+}
+
+/** Przeglądarka może blokować pamięć strony; wtedy wielkość po prostu wraca do domyślnej. */
+function pamiec(p) {
+  try {
+    if (p === undefined) return parseFloat(localStorage.getItem("wysokosc"));
+    p === null ? localStorage.removeItem("wysokosc") : localStorage.setItem("wysokosc", p);
+  } catch {}
+}
+
+const wysokoscKarty = () => (100 * $("karta").offsetHeight) / document.documentElement.clientHeight;
+
+function poZmianieWysokosci() {
+  if (mapa && otwarte) mapa.panTo(otwarte.zdjecia[otwarte.i]);
+}
+
+function uruchomUchwyt() {
+  const u = $("uchwyt");
+  let start = null;
+  // Rosnąca karta wsuwa zdjęcie pod miejsce kliknięcia i przeglądarka zaczęłaby przeciągać zdjęcie.
+  u.addEventListener("mousedown", (e) => e.preventDefault());
+  u.addEventListener("pointerdown", (e) => {
+    start = { y: e.clientY, wys: wysokoscKarty() };
+    u.setPointerCapture(e.pointerId);
+    u.classList.add("ciagnie");
+  });
+  u.addEventListener("pointermove", (e) => {
+    if (start) ustawWysokosc(start.wys + (100 * (start.y - e.clientY)) / document.documentElement.clientHeight, false);
+  });
+  const koniec = (e) => {
+    if (!start) return;
+    if (wysokosc !== null) pamiec(wysokosc);
+    start = null;
+    u.classList.remove("ciagnie");
+    poZmianieWysokosci();
+  };
+  u.addEventListener("pointerup", koniec);
+  u.addEventListener("pointercancel", koniec);
+  u.addEventListener("dblclick", () => {
+    wysokosc = null;
+    document.documentElement.style.removeProperty("--karta");
+    u.removeAttribute("aria-valuenow");
+    pamiec(null);
+    poZmianieWysokosci();
+  });
+  u.addEventListener("keydown", (e) => {
+    const o = { ArrowUp: 4, ArrowDown: -4 }[e.key];
+    if (!o) return;
+    e.preventDefault();
+    ustawWysokosc(wysokoscKarty() + o, true);
+    poZmianieWysokosci();
+  });
+  // Miejsce na mapę i kartę zmienia się z oknem, obrotem telefonu i rozwijaniem folderów w menu.
+  new ResizeObserver(() => wysokosc !== null && ograniczWysokosc(wysokosc)).observe($("mapa").parentElement);
+}
+
+// ---- Edytor (tylko z „geo-mapa edytuj”) --------------------------------------------------------
+
+function bezPozycji() {
+  return D.zdjecia
+    .filter((z) => z.lat == null)
+    .sort((a, b) => porownaj(a.kat, b.kat) || porownaj(a.pod, b.pod) || porownajNazwy(a, b));
+}
+
+function rysujBezPozycji() {
+  const lista = bezPozycji();
+  $("bez-pozycji").hidden = lista.length === 0;
+  $("ile-bez").textContent = `(${lista.length})`;
+  $("podpowiedz").textContent = wybrane.size
+    ? `Zaznaczone: ${wybrane.size}. Kliknij miejsce na mapie.`
+    : "Zaznacz zdjęcia (Shift zaznacza zakres), a potem kliknij miejsce na mapie.";
+  let folder = null;
+  $("do-ustawienia").replaceChildren(
+    ...lista.flatMap((z, i) => {
+      const b = miniatura(z, (e) => {
+        const od = lista.findIndex((x) => x.id === ostatnioWybrane);
+        if (e.shiftKey && od >= 0) {
+          for (const x of lista.slice(Math.min(od, i), Math.max(od, i) + 1)) wybrane.add(x.id);
+        } else if (!wybrane.delete(z.id)) {
+          wybrane.add(z.id);
+        }
+        ostatnioWybrane = z.id;
+        odswiezWybor(lista);
+      });
+      b.setAttribute("aria-pressed", wybrane.has(z.id));
+      const g = grupaZdjecia(z);
+      if (g === folder) return [b];
+      folder = g;
+      const ile = lista.filter((x) => grupaZdjecia(x) === g).length;
+      return [el("h3", { textContent: `${z.pod ? `${z.kat} / ${z.pod}` : z.kat} (${ile})` }), b];
+    }),
+  );
+}
+
+/** Bez przebudowy listy, żeby nie gubić przewinięcia i fokusu. */
+function odswiezWybor(lista) {
+  $("do-ustawienia").querySelectorAll(".mini").forEach((b, i) => b.setAttribute("aria-pressed", wybrane.has(lista[i].id)));
+  $("podpowiedz").textContent = wybrane.size
+    ? `Zaznaczone: ${wybrane.size}. Kliknij miejsce na mapie.`
+    : "Zaznacz zdjęcia (Shift zaznacza zakres), a potem kliknij miejsce na mapie.";
+}
+
+async function zapisz(zdjecia, punkt) {
+  try {
+    const o = await fetch("api/pozycje", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: zdjecia.map((z) => z.id), ...punkt }),
+    });
+    if (o.status === 409) {
+      komunikat("Zdjęcia zmieniły się od otwarcia edytora. Odświeżam…");
+      setTimeout(przeladuj, 1500);
+      return;
+    }
+    if (!o.ok) throw new Error(await o.text());
+    const { bladStrony } = await o.json();
+    if (punkt) {
+      for (const z of zdjecia) {
+        Object.assign(z, punkt, { reczna: true });
+        wybrane.delete(z.id);
+      }
+      komunikat("");
+    } else if (!bladStrony) {
+      przeladuj(); // po cofnięciu może wrócić GPS ze zdjęcia, zna go tylko serwer
+      return;
+    }
+    if (bladStrony) komunikat(`Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`);
+  } catch (e) {
+    komunikat(`Nie zapisano pozycji: ${e.message}`);
+  }
+  zamknij();
+  rysujPanel();
+  rysujPinezki();
+}
+
+const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
+const opisZPol = () => ({ nazwa: $("e-nazwa").value.trim(), tekst: $("e-tekst").value.trim() });
+
+/** `z.szkic` to opis, którego serwer jeszcze nie potwierdził: w trakcie zapisu albo po błędzie. */
+function pokazStanOpisu(z, wynik) {
+  $("zapisano").textContent = z.szkic ? (z.szkic.blad ?? "Zapisuję…") : wynik;
+  $("ponow").hidden = !z.szkic?.blad;
+}
+
+let kolejkaOpisow = Promise.resolve(); // po kolei, żeby starszy zapis nie dotarł po nowszym
+
+/** Zapis po wyjściu z pola. Zdjęcie zapamiętane od razu, bo wyjście bywa kliknięciem w następne. */
+function zapiszOpis() {
+  if (!otwarte) return;
+  const z = otwarte.zdjecia[otwarte.i];
+  const szkic = opisZPol();
+  z.szkic = szkic;
+  pokazStanOpisu(z);
+  kolejkaOpisow = kolejkaOpisow.then(() => wyslijOpis(z, szkic));
+}
+
+async function wyslijOpis(z, szkic) {
+  if (z.szkic !== szkic) return; // w kolejce czeka już nowsza wersja
+  let wynik = "Zapisano";
+  try {
+    const o = await fetch("api/opis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: z.id, nazwa: szkic.nazwa, tekst: szkic.tekst }),
+    });
+    if (o.status === 409) {
+      szkic.blad = "Zdjęcie zmieniło się od otwarcia edytora.";
+      komunikat("Zdjęcia zmieniły się od otwarcia edytora. Odświeżam…");
+      setTimeout(przeladuj, 1500);
+      return;
+    }
+    if (!o.ok) throw new Error(await o.text());
+    const { bladStrony } = await o.json();
+    if (bladStrony) wynik = `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`;
+    Object.assign(z, { nazwa: szkic.nazwa || z.plik, tekst: szkic.tekst });
+    if (z.szkic === szkic) delete z.szkic;
+  } catch (e) {
+    szkic.blad = `Nie zapisano: ${e.message}`;
+    komunikat(`Nie zapisano opisu zdjęcia ${z.plik}: ${e.message}`);
+  }
+  if (otwarte?.zdjecia[otwarte.i] !== z) return;
+  $("nazwa").textContent = z.nazwa;
+  pokazStanOpisu(z, wynik);
+}
+
+/** Odświeża dane z serwera, a niezapisane opisy przenosi przez odświeżenie. */
+function przeladuj() {
+  const teraz = otwarte?.zdjecia[otwarte.i];
+  if (teraz) {
+    const [pola, znane] = [opisZPol(), teraz.szkic ?? zapisanyOpis(teraz)];
+    if (pola.nazwa !== znane.nazwa || pola.tekst !== znane.tekst) teraz.szkic = pola; // jeszcze w polu
+  }
+  const szkice = D.zdjecia.filter((z) => z.szkic).map(({ id, sciezka, szkic }) => ({ id, sciezka, ...szkic }));
+  try {
+    if (szkice.length) sessionStorage.setItem("szkice", JSON.stringify(szkice));
+  } catch {
+    komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
+    return;
+  }
+  location.reload();
+}
+
+/** Po ponownym skanie zdjęcie może mieć nowe id, wtedy poznajemy je po miejscu w folderach. */
+function przywrocSzkice() {
+  let szkice = [];
+  try {
+    szkice = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
+    sessionStorage.removeItem("szkice");
+  } catch {}
+  const zgubione = [];
+  let pierwsze = null;
+  for (const { id, sciezka, nazwa, tekst } of szkice) {
+    const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.sciezka === sciezka);
+    if (z?.lat == null) {
+      zgubione.push(`${sciezka}: ${[nazwa, tekst].filter(Boolean).join(", ")}`);
+      continue;
+    }
+    z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
+    pierwsze ??= z;
+  }
+  if (pierwsze) otworz(pierwsze);
+  if (zgubione.length) komunikat(`Tych zdjęć nie ma już na mapie, opis nie został zapisany. ${zgubione.join("; ")}`);
+}
+
+// ---- Start -------------------------------------------------------------------------------------
+
+window.startMapy = () => {
+  mapa = new google.maps.Map($("mapa"), {
+    center: { lat: 52.1, lng: 19.4 },
+    zoom: 6,
+    streetViewControl: true,
+    clickableIcons: false,
+  });
+  klaster = new markerClusterer.MarkerClusterer({ map: mapa, markers: [] });
+  mapa.addListener("click", (e) => {
+    if (!wybrane.size) return;
+    const z = D.zdjecia.filter((x) => wybrane.has(x.id));
+    zapisz(z, { lat: e.latLng.lat(), lng: e.latLng.lng() });
+  });
+  rysujPinezki();
+  dopasujWidok();
+};
+window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
+
+D.zdjecia.sort(porownajNazwy);
+document.title = D.tytul;
+$("tytul").textContent = D.tytul;
+$("edycja").addEventListener("change", zapiszOpis);
+$("edycja").addEventListener("submit", (e) => {
+  e.preventDefault();
+  zapiszOpis();
+});
+$("zamknij").addEventListener("click", zamknij);
+$("poprz").addEventListener("click", () => przesun(-1));
+$("nast").addEventListener("click", () => przesun(1));
+$("cofnij").addEventListener("click", () => zapisz([otwarte.zdjecia[otwarte.i]], null));
+addEventListener("keydown", (e) => {
+  if (e.target.closest?.("input, textarea")) return; // strzałki w polu przesuwają kursor
+  if (e.key === "Escape") zamknij();
+  if (e.key === "ArrowLeft") przesun(-1);
+  if (e.key === "ArrowRight") przesun(1);
+});
+uruchomUchwyt();
+if (pamiec() > 0) wysokosc = pamiec();
+rysujPanel();
+if (wysokosc !== null) ograniczWysokosc(wysokosc);
+if (D.edycja) przywrocSzkice();
+
+const parametry = new URLSearchParams({ callback: "startMapy", language: "pl", region: "PL", loading: "async" });
+if (D.klucz) parametry.set("key", D.klucz);
+const skrypt = el("script", { src: `https://maps.googleapis.com/maps/api/js?${parametry}`, async: true });
+skrypt.addEventListener("error", () => komunikat("Nie udało się wczytać Map Google. Sprawdź połączenie z internetem."));
+document.head.append(skrypt);

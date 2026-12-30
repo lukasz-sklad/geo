@@ -1,0 +1,328 @@
+//! Przegląd folderów, odczyt EXIF i miniatury.
+
+use crate::stan::{self, Punkt, Stan, Zdjecie};
+use crate::strona;
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader};
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+/// Podfolder w `obrazy` i na stronie, dłuższy bok, jakość JPEG.
+pub const WERSJE: [(&str, u32, u8); 2] = [("miniatury", 320, 78), ("zdjecia", 1600, 82)];
+
+/// Zdjęcie i czy jest nowe na mapie.
+type Wynik = Result<(Zdjecie, bool), String>;
+
+/// Zgody, których skan nie zakłada sam.
+#[derive(Default, Clone, Copy)]
+pub struct Zgody {
+    /// Mapa ma przejść na inny folder zdjęć.
+    pub nowe_zrodlo: bool,
+    /// Pusty folder ma wyczyścić mapę (bez tego mógłby to być np. niepodłączony dysk).
+    pub wyczysc: bool,
+}
+
+pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
+    let zrodlo = zdjecia.canonicalize().map_err(|e| format!("{}: {e}", zdjecia.display()))?;
+    fs::create_dir_all(mapa).map_err(|e| format!("{}: {e}", mapa.display()))?;
+    // W drugą stronę też: porządkowanie strony usunęłoby oryginały leżące w folderze mapy.
+    let cel = mapa.canonicalize().map_err(|e| format!("{}: {e}", mapa.display()))?;
+    if cel.starts_with(&zrodlo) || zrodlo.starts_with(&cel) {
+        return Err("folder zdjęć i folder mapy nie mogą leżeć jeden w drugim".into());
+    }
+    let s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+
+    if let Some(stare) = s.zrodlo.as_ref().filter(|z| **z != zrodlo && !zgody.nowe_zrodlo) {
+        return Err(format!(
+            "mapa {} powstała z folderu {}. Podaj inny folder mapy, a jeśli zdjęcia zostały przeniesione, dodaj --nowe-zrodlo",
+            mapa.display(),
+            stare.display()
+        ));
+    }
+
+    let mut pliki = Vec::new();
+    zbierz(&zrodlo, &mut pliki)?;
+    pliki.sort();
+    if pliki.is_empty() && !zgody.wyczysc {
+        return Err(format!(
+            "brak zdjęć JPG, PNG ani WebP w {} – mapa bez zmian. Żeby ją wyczyścić, użyj skanuj z --wyczysc",
+            zrodlo.display()
+        ));
+    }
+    for (w, ..) in WERSJE {
+        fs::create_dir_all(mapa.join("obrazy").join(w)).map_err(|e| e.to_string())?;
+    }
+
+    // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
+    let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
+    let znane: HashMap<&str, &Zdjecie> = s.zdjecia.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
+    let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
+
+    let mut nowe = 0;
+    let mut bledy = 0;
+    let mut lista: Vec<Zdjecie> = Vec::new();
+    let mut widziane: HashMap<String, String> = HashMap::new();
+    for (plik, w) in wyniki {
+        match w {
+            Err(e) => {
+                bledy += 1;
+                // Uszkodzona kopia nie usuwa z mapy zdjęcia, które już na niej było.
+                let stare = sciezka_wzgledna(&zrodlo, &plik).ok().and_then(|p| znane.get(p.as_str()).copied());
+                match stare.filter(|z| gotowe(mapa, &z.id) && !widziane.contains_key(&z.id)) {
+                    Some(z) => {
+                        eprintln!("Błąd {}: {e} – zostaje poprzednia wersja", plik.display());
+                        widziane.insert(z.id.clone(), z.sciezka.clone());
+                        lista.push(z.clone());
+                    }
+                    None => eprintln!("Pominięte {}: {e}", plik.display()),
+                }
+            }
+            Ok((z, nowe_zdjecie)) => {
+                if let Some(pierwsze) = widziane.insert(z.id.clone(), z.sciezka.clone()) {
+                    eprintln!("Powtórka: {} to to samo zdjęcie co {pierwsze}", z.sciezka);
+                    widziane.insert(z.id, pierwsze);
+                    continue;
+                }
+                nowe += usize::from(nowe_zdjecie);
+                lista.push(z);
+            }
+        }
+    }
+    if lista.is_empty() && bledy > 0 {
+        return Err(format!("nie udało się odczytać żadnego zdjęcia (błędy: {bledy}) – mapa bez zmian"));
+    }
+    let ubylo = s.zdjecia.iter().filter(|z| !widziane.contains_key(&z.id)).count();
+    // Stan jeszcze raz z dysku: w trakcie przetwarzania edytor mógł zapisać nowe pozycje.
+    let _blokada = stan::zablokuj(mapa)?;
+    let mut s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+    s.zrodlo = Some(zrodlo);
+    s.zdjecia = lista;
+    s.odswiez_reczne();
+    s.nadaj_kolory();
+    stan::zapisz(mapa, &s)?;
+    strona::buduj(mapa, &s)?;
+
+    let bez = s.zdjecia.iter().filter(|z| s.pozycja(z).is_none()).count();
+    println!("Zdjęcia: {} (nowe: {nowe}, ubyło: {ubylo}, błędy: {bledy})", s.zdjecia.len());
+    println!("Na mapie: {}, bez pozycji: {bez}", s.zdjecia.len() - bez);
+    if bez > 0 {
+        println!("Pozycje ustawisz przez: geo-mapa edytuj {}", mapa.display());
+    }
+    Ok(())
+}
+
+fn zbierz(folder: &Path, pliki: &mut Vec<PathBuf>) -> Result<(), String> {
+    let blad = |e: std::io::Error| format!("{}: {e}", folder.display());
+    for w in fs::read_dir(folder).map_err(blad)? {
+        let w = w.map_err(blad)?;
+        let nazwa = w.file_name().to_string_lossy().into_owned();
+        if nazwa.starts_with('.') || nazwa == "__MACOSX" {
+            continue;
+        }
+        // Dowiązania pomijamy: mogłyby wyprowadzić poza folder albo zapętlić przegląd.
+        let typ = w.file_type().map_err(blad)?;
+        if typ.is_dir() {
+            zbierz(&w.path(), pliki)?;
+        } else if typ.is_file() {
+            let roz = w.path().extension().map(|e| e.to_string_lossy().to_lowercase());
+            if matches!(roz.as_deref(), Some("jpg" | "jpeg" | "png" | "webp")) {
+                pliki.push(w.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Pierwszy folder to kategoria, dalsze razem to podkategoria.
+fn kategorie(sciezka: &str) -> (String, String) {
+    let mut f: Vec<&str> = sciezka.split('/').collect();
+    f.pop();
+    match f.split_first() {
+        None => ("Bez kategorii".into(), String::new()),
+        Some((k, reszta)) => (k.to_string(), reszta.join(" / ")),
+    }
+}
+
+fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
+    let p = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
+    Ok(p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
+    mapa.join("obrazy").join(wersja).join(format!("{id}.jpg"))
+}
+
+fn gotowe(mapa: &Path, id: &str) -> bool {
+    WERSJE.iter().all(|(w, ..)| obraz(mapa, id, w).exists())
+}
+
+fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdjecie>) -> Wynik {
+    let sciezka = sciezka_wzgledna(zrodlo, plik)?;
+    let meta = fs::metadata(plik).map_err(|e| e.to_string())?;
+    let zmieniony = meta.modified().ok().and_then(|t| match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_nanos()).ok(),
+        Err(e) => i64::try_from(e.duration().as_nanos()).ok().map(|n| -n),
+    });
+
+    if let Some(z) = znane.get(sciezka.as_str()) {
+        if z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(mapa, &z.id) {
+            return Ok(((*z).clone(), false));
+        }
+    }
+
+    let bajty = fs::read(plik).map_err(|e| e.to_string())?;
+    let id: String = Sha256::digest(&bajty).iter().take(10).map(|b| format!("{b:02x}")).collect();
+    let nowe = !znane.values().any(|z| z.id == id);
+    if !gotowe(mapa, &id) {
+        let (img, icc) = dekoduj(&bajty)?;
+        for (w, bok, jakosc) in WERSJE {
+            zapisz_jpeg(&img, icc.clone(), bok, jakosc, &obraz(mapa, &id, w))?;
+        }
+    }
+    let (gps, czas) = exif_dane(&bajty);
+    let (kategoria, podkategoria) = kategorie(&sciezka);
+    Ok((Zdjecie { id, sciezka, kategoria, podkategoria, czas, gps, rozmiar: meta.len(), zmieniony }, nowe))
+}
+
+fn dekoduj(bajty: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
+    let r = ImageReader::new(Cursor::new(bajty)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut d = r.into_decoder().map_err(|e| e.to_string())?;
+    let obrot = d.orientation().map_err(|e| e.to_string())?;
+    let icc = d.icc_profile().ok().flatten();
+    let mut img = DynamicImage::from_decoder(d).map_err(|e| e.to_string())?;
+    img.apply_orientation(obrot);
+    Ok((img, icc))
+}
+
+/// Nowy plik z samych pikseli: na stronę nie trafia EXIF, autor ani numer aparatu.
+fn zapisz_jpeg(img: &DynamicImage, icc: Option<Vec<u8>>, bok: u32, jakosc: u8, cel: &Path) -> Result<(), String> {
+    let maly =
+        if img.width().max(img.height()) > bok { img.resize(bok, bok, image::imageops::FilterType::CatmullRom) } else { img.clone() };
+    let rgb = maly.to_rgb8();
+    let mut buf = Vec::new();
+    let mut enc = JpegEncoder::new_with_quality(&mut buf, jakosc);
+    if let Some(icc) = icc {
+        let _ = enc.set_icc_profile(icc);
+    }
+    enc.write_image(&rgb, rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+    stan::zapisz_plik(cel, &buf)
+}
+
+fn exif_dane(bajty: &[u8]) -> (Option<Punkt>, Option<String>) {
+    use exif::{In, Tag, Value};
+    let Ok(e) = exif::Reader::new().read_from_container(&mut Cursor::new(bajty)) else { return (None, None) };
+    let ascii = |tag| match e.get_field(tag, In::PRIMARY).map(|f| &f.value) {
+        Some(Value::Ascii(v)) => v.first().map(|b| String::from_utf8_lossy(b).trim().to_string()),
+        _ => None,
+    };
+    let stopnie = |tag, strona, ujemna: &str| {
+        let Value::Rational(v) = &e.get_field(tag, In::PRIMARY)?.value else { return None };
+        if v.is_empty() || v.iter().any(|r| r.denom == 0) {
+            return None;
+        }
+        let x: f64 = v.iter().take(3).zip([1.0, 60.0, 3600.0]).map(|(r, d)| r.to_f64() / d).sum();
+        let minus = ascii(strona)?.eq_ignore_ascii_case(ujemna);
+        Some(if minus { -x } else { x })
+    };
+    let gps = stopnie(Tag::GPSLatitude, Tag::GPSLatitudeRef, "S")
+        .zip(stopnie(Tag::GPSLongitude, Tag::GPSLongitudeRef, "W"))
+        .and_then(|(a, b)| Punkt::poprawny(a, b));
+    let czas = ascii(Tag::DateTimeOriginal).filter(|t| !t.is_empty());
+    (gps, czas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{exif_dane, kategorie, Zgody};
+    use crate::stan;
+    use std::fs;
+    use std::path::Path;
+
+    fn skanuj(zdjecia: &Path, mapa: &Path) -> Result<(), String> {
+        super::skanuj(zdjecia, mapa, Zgody::default())
+    }
+
+    fn obrazek(p: &Path, kolor: u8) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(40, 30, image::Rgb([kolor, 0, 0])).save(p).unwrap();
+    }
+
+    #[test]
+    fn skan_dokladanie_i_ochrona_mapy() {
+        let t = std::env::temp_dir().join(format!("geo-mapa-test-{}", std::process::id()));
+        let (a, b, mapa) = (t.join("a"), t.join("b"), t.join("mapa"));
+        obrazek(&a.join("Ławki/1.jpg"), 10);
+        fs::create_dir_all(a.join("__MACOSX")).unwrap();
+        fs::write(a.join("__MACOSX/._1.jpg"), "x").unwrap();
+        skanuj(&a, &mapa).unwrap();
+        obrazek(&a.join("Ławki/Nowe/2.jpg"), 200);
+        skanuj(&a, &mapa).unwrap();
+        let mut s = stan::wczytaj(&mapa).unwrap();
+        assert_eq!(s.zdjecia.len(), 2);
+
+        // Bez pozycji nic nie trafia na stronę, po ustawieniu – tylko to jedno zdjęcie.
+        let ile = || fs::read_dir(mapa.join("strona/zdjecia")).unwrap().count();
+        assert_eq!(ile(), 0);
+        let id = s.zdjecia[0].id.clone();
+        s.ustaw(std::slice::from_ref(&id), stan::Punkt::poprawny(52.0, 21.0));
+        stan::zapisz(&mapa, &s).unwrap();
+        skanuj(&a, &mapa).unwrap();
+        assert_eq!(ile(), 1);
+        let gotowe = fs::read(mapa.join(format!("strona/zdjecia/{id}.jpg"))).unwrap();
+        assert_eq!(exif_dane(&gotowe), (None, None));
+
+        // Inny folder z plikiem o tej samej nazwie nie zastępuje mapy bez zgody.
+        obrazek(&b.join("Ławki/1.jpg"), 90);
+        assert!(skanuj(&b, &mapa).is_err());
+        // Źródło w folderze mapy: oryginał musi przetrwać.
+        let oryginal = mapa.join("strona/zdjecia/wakacje.jpg");
+        obrazek(&oryginal, 5);
+        assert!(skanuj(&mapa.join("strona/zdjecia"), &mapa).is_err());
+        assert!(oryginal.exists());
+        assert!(skanuj(&a, &a.join("mapa")).is_err());
+        assert_eq!(stan::wczytaj(&mapa).unwrap().zdjecia.len(), 2);
+
+        // Uszkodzona kopia nie zdejmuje zdjęcia z mapy.
+        let dobre = fs::read(a.join("Ławki/1.jpg")).unwrap();
+        fs::write(a.join("Ławki/1.jpg"), "uszkodzone").unwrap();
+        skanuj(&a, &mapa).unwrap();
+        assert_eq!((stan::wczytaj(&mapa).unwrap().zdjecia.len(), ile()), (2, 1));
+        fs::write(a.join("Ławki/1.jpg"), dobre).unwrap();
+
+        // Ta sama nazwa, rozmiar i czas w innym folderze to nadal inne zdjęcie.
+        let czas = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        for f in [a.join("Ławki/1.jpg"), b.join("Ławki/1.jpg")] {
+            let plik = fs::File::options().write(true).open(f).unwrap();
+            plik.set_len(2000).unwrap(); // zera za końcem JPEG nie przeszkadzają
+            plik.set_modified(czas).unwrap();
+        }
+        let rozmiar = |f: &Path| fs::metadata(f.join("Ławki/1.jpg")).unwrap().len();
+        assert_eq!(rozmiar(&a), rozmiar(&b));
+        skanuj(&a, &mapa).unwrap();
+        let z_a = stan::wczytaj(&mapa).unwrap().zdjecia[0].id.clone();
+        super::skanuj(&b, &mapa, Zgody { nowe_zrodlo: true, ..Default::default() }).unwrap();
+        assert!(stan::wczytaj(&mapa).unwrap().zdjecia.iter().all(|z| z.id != z_a));
+        fs::remove_dir_all(b.join("Ławki")).unwrap();
+        assert!(skanuj(&b, &mapa).is_err());
+        super::skanuj(&b, &mapa, Zgody { wyczysc: true, ..Default::default() }).unwrap();
+        assert_eq!(ile(), 0);
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn foldery_na_kategorie() {
+        let k = |s| {
+            let (a, b) = kategorie(s);
+            format!("{a}|{b}")
+        };
+        assert_eq!(k("a.jpg"), "Bez kategorii|");
+        assert_eq!(k("Doniczki/a.jpg"), "Doniczki|");
+        assert_eq!(k("Zieleń/Parki/a.jpg"), "Zieleń|Parki");
+        assert_eq!(k("Zieleń/Parki/Duże/a.jpg"), "Zieleń|Parki / Duże");
+    }
+}

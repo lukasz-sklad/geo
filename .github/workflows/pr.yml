@@ -1,0 +1,48 @@
+name: Kontrola
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo fmt --check
+      - run: node --check strona/mapa.js
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked
+      - name: Program na Apple Silicon i Intel
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          mkdir Geo-mapa
+          lipo -create -output Geo-mapa/geo-mapa target/{aarch64,x86_64}-apple-darwin/release/geo-mapa
+          codesign --force --sign - Geo-mapa/geo-mapa
+          cp mac/Geo-mapa.command Geo-mapa/
+          bash -n Geo-mapa/Geo-mapa.command
+          # ZIP w ZIP-ie, bo artefakt gubi prawo do uruchamiania.
+          ditto -c -k --keepParent Geo-mapa Geo-mapa-mac.zip
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Geo-mapa-mac
+          path: Geo-mapa-mac.zip
