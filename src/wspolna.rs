@@ -558,7 +558,9 @@ mod tests {
     #[test]
     fn podobne_i_poprawione_zdjecia() {
         let t = Proba::nowa("podobne");
-        let (f, m) = (t.p("f"), t.p("m"));
+        fs::create_dir_all(t.p("f")).unwrap();
+        // Tak jak skan: na Macu folder tymczasowy jest dowiązaniem.
+        let (f, m) = (t.p("f").canonicalize().unwrap(), t.p("m"));
         foto(&f.join("A/duze.png"), 1, 900);
         foto(&f.join("A/inne.png"), 2, 900);
         image::open(f.join("A/duze.png"))
