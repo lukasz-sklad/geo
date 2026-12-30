@@ -60,9 +60,9 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     }
 
     // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
-    // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe.
+    // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe. Pierwsze, żeby nie zasłoniły zdjęcia z mapy.
     let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
-    let tutejsze = if wspolna { z_tego_komputera(&s) } else { s.zdjecia.iter().chain(&s.usuniete).cloned().collect() };
+    let tutejsze = if wspolna { z_tego_komputera(&s) } else { s.usuniete.iter().chain(&s.zdjecia).cloned().collect() };
     let znane: HashMap<&str, &Zdjecie> = tutejsze.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
     let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
 
@@ -102,7 +102,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     let ubylo = s.zdjecia.iter().filter(|z| !widziane.contains_key(&z.id)).count();
     // Stan jeszcze raz z dysku: w trakcie przetwarzania edytor mógł zapisać nowe pozycje.
     let _blokada = stan::zablokuj(mapa)?;
-    let mut s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+    let mut s = if mapa.join("stan.json").exists() { wspolna::stan_do_zmiany(mapa)? } else { Stan::default() };
     let mut ubylo = ubylo;
     if wspolna {
         let pominiete;
@@ -328,6 +328,20 @@ mod tests {
         skanuj(&a, &mapa).unwrap();
         assert_eq!((stan::wczytaj(&mapa).unwrap().zdjecia.len(), ile()), (2, 1));
         fs::write(a.join("Ławki/1.jpg"), dobre).unwrap();
+
+        // Usunięte zdjęcie zastąpione innym pod tą samą nazwą: uszkodzenie nowego pliku też go nie zdejmuje.
+        let c = (t.join("c"), t.join("mapa-c"));
+        obrazek(&c.0.join("A/x.jpg"), 30);
+        skanuj(&c.0, &c.1).unwrap();
+        let mut s = stan::wczytaj(&c.1).unwrap();
+        s.usun(&[s.zdjecia[0].id.clone()], true);
+        stan::zapisz(&c.1, &s).unwrap();
+        obrazek(&c.0.join("A/x.jpg"), 220);
+        obrazek(&c.0.join("A/y.jpg"), 120);
+        skanuj(&c.0, &c.1).unwrap();
+        fs::write(c.0.join("A/x.jpg"), "uszkodzone").unwrap();
+        skanuj(&c.0, &c.1).unwrap();
+        assert_eq!(stan::wczytaj(&c.1).unwrap().zdjecia.len(), 2);
 
         // Ta sama nazwa, rozmiar i czas w innym folderze to nadal inne zdjęcie.
         let czas = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);

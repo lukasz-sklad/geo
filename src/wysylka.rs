@@ -108,17 +108,21 @@ pub fn przygotuj(mapa: &Path) -> Result<Gotowa, String> {
 /// Wysyła przygotowaną kopię. `false`: mapa zmieniła się po pytaniu, więc trzeba zapytać jeszcze raz.
 pub fn wyslij_gotowa(mapa: &Path, zgoda: &str, postep: &(dyn Fn(String) + Sync)) -> Result<bool, String> {
     let _wysylka = blokada(mapa)?;
-    uzgodnij(mapa)?;
-    let projekt = projekt(mapa)?;
-    {
+    let aktualna = || -> Result<Option<String>, String> {
+        uzgodnij(mapa)?;
         let _blokada = stan::zablokuj(mapa)?; // edytor nie podmienia plików w trakcie liczenia
-        if znak(&mapa.join("strona"), &projekt)? != zgoda || znak(&mapa.join(KOPIA), &projekt)? != zgoda {
-            return Ok(false);
-        }
-    }
+        let projekt = projekt(mapa)?;
+        let zgodna = znak(&mapa.join("strona"), &projekt)? == zgoda && znak(&mapa.join(KOPIA), &projekt)? == zgoda;
+        Ok(zgodna.then_some(projekt))
+    };
+    let Some(projekt) = aktualna()? else { return Ok(false) };
     if dostep::znajdz()?.is_some() {
         let g = Google::nowe(token_google());
         let wersja = hosting::wgraj(&g, hosting::ADRES, &projekt, &mapa.join(KOPIA), postep)?;
+        // Wgrywanie mogło trwać minuty, a druga osoba mogła w tym czasie wysłać nowszą stronę.
+        if aktualna()?.is_none() {
+            return Ok(false);
+        }
         hosting::opublikuj(&g, hosting::ADRES, &projekt, &wersja)?;
     } else {
         postep("Wysyłam przez firebase-tools".into());

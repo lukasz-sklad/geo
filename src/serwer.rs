@@ -167,7 +167,7 @@ fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
 fn zmien(e: &Edytor, ids: &[String], z_usunietymi: bool, zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
     let mapa = e.mapa;
     let _blokada = stan::zablokuj(mapa)?;
-    let mut s = stan::wczytaj(mapa)?;
+    let mut s = wspolna::stan_do_zmiany(mapa)?;
     // Zdjęcie usunięte na drugim komputerze da się tylko przywrócić; opis albo pozycja przepadłyby bez śladu.
     let usuniete = if z_usunietymi { &s.usuniete[..] } else { &[] };
     if !ids.iter().all(|id| s.zdjecia.iter().chain(usuniete).any(|x| &x.id == id)) {

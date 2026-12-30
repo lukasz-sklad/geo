@@ -77,6 +77,7 @@ function koszFolderu(nazwa, zdjecia) {
 const KOSZ = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>`;
 
 const nazwaFolderu = (z) => (z.pod ? `${z.kat} / ${z.pod}` : z.kat);
+const wFolderze = (z, folder) => `${nazwaFolderu(z)} / `.startsWith(`${folder} / `);
 
 function wierszGrupy(g, nazwa, wszystkie, klasa) {
   const zdjecia = wszystkie.filter((z) => z.lat != null);
@@ -88,7 +89,12 @@ function wierszGrupy(g, nazwa, wszystkie, klasa) {
     rozwiniete.has(g) ? rozwiniete.delete(g) : rozwiniete.add(g);
     rysujPanel();
   });
-  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b, ...koszFolderu(nazwaFolderu(wszystkie[0]), wszystkie))];
+  const { kat, pod } = wszystkie[0];
+  // „Pozostałe” to zdjęcia leżące wprost w kategorii, więc bez jej podfolderów.
+  const koszWiersza = pod
+    ? koszFolderu(`${kat} / ${pod}`, D.zdjecia.filter((z) => wFolderze(z, `${kat} / ${pod}`)))
+    : koszFolderu(klasa === "pod" ? `${kat} / ${nazwa}` : kat, wszystkie);
+  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b, ...koszWiersza)];
   if (rozwiniete.has(g)) {
     w.push(
       zdjecia.length
@@ -384,12 +390,13 @@ async function usun(ids, usun) {
       body: JSON.stringify({ ids, usun }),
     });
     if (!o.ok && o.status !== 409) throw new Error(await o.text());
-    if (usun) zamknij();
     if (o.status === 409) {
       komunikat("Zdjęcia zmieniły się od otwarcia edytora, nic nie zmieniono. Odświeżam, spróbuj jeszcze raz…");
       setTimeout(przeladuj, 2500);
       return;
     }
+    // Inne otwarte zdjęcie zostaje, bo w jego polach może być jeszcze niezapisany tekst.
+    if (usun && otwarte && ids.includes(otwarte.zdjecia[otwarte.i].id)) zamknij();
     przeladuj();
   } catch (e) {
     komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} ${ids.length > 1 ? "zdjęć" : "zdjęcia"}: ${e.message}`);
@@ -410,17 +417,28 @@ function rysujPowtorkiIUsuniete() {
   );
   $("usuniete").hidden = !D.usuniete.length;
   $("ile-usunietych").textContent = `(${D.usuniete.length})`;
-  const foldery = new Map();
-  for (const z of D.usuniete) foldery.set(nazwaFolderu(z), [...(foldery.get(nazwaFolderu(z)) ?? []), z]);
+  // Także foldery nadrzędne, żeby jednym kliknięciem cofnąć usunięcie całej kategorii.
+  const foldery = new Map(); // folder → [zdjęcia razem z podfolderami, zdjęcia wprost w nim]
+  for (const nazwa of new Set(D.usuniete.map(nazwaFolderu))) {
+    const czesci = nazwa.split(" / ");
+    for (let i = 1; i <= czesci.length; i++) {
+      const folder = czesci.slice(0, i).join(" / ");
+      const razem = D.usuniete.filter((z) => wFolderze(z, folder)).sort((a, b) => porownaj(a.nazwa, b.nazwa));
+      foldery.set(folder, [razem, razem.filter((z) => nazwaFolderu(z) === folder)]);
+    }
+  }
+  // Nadrzędny z jednym podfolderem i bez własnych zdjęć tylko by go powtarzał.
+  const zbedny = (folder) =>
+    !foldery.get(folder)[1].length && [...foldery].some(([f, [r]]) => f.startsWith(`${folder} / `) && r.length === foldery.get(folder)[0].length);
   $("lista-usunietych").replaceChildren(
-    ...[...foldery.keys()].sort(porownaj).flatMap((nazwa) => {
-      const zdjecia = foldery.get(nazwa).sort((a, b) => porownaj(a.nazwa, b.nazwa));
+    ...[...foldery.keys()].filter((f) => !zbedny(f)).sort(porownaj).flatMap((nazwa) => {
+      const [zdjecia, wlasne] = foldery.get(nazwa);
       const b = el("button", { type: "button", className: "przycisk", textContent: "Przywróć folder" });
       b.setAttribute("aria-label", `Przywróć na mapę cały folder ${nazwa}`);
       b.addEventListener("click", () => usun(zdjecia.map((z) => z.id), false));
       return [
         el("div", { className: "wiersz usuniety" }, el("h3", { textContent: `${nazwa} (${zdjecia.length})` }), b),
-        el("div", { className: "siatka" }, ...zdjecia.map((z) => opisana(z, () => usun([z.id], false)))),
+        el("div", { className: "siatka" }, ...wlasne.map((z) => opisana(z, () => usun([z.id], false)))),
       ];
     }),
   );

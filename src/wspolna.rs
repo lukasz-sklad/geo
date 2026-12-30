@@ -246,30 +246,37 @@ fn przenies(ids: &[&String], co: &str, praca: impl Fn(&str, &str) -> Result<(), 
 /// Ile razy przyszły zmiany z internetu, bez względu na to, kto uruchomił synchronizację: edytor czy wysyłanie strony.
 pub static ZMIANY: AtomicU64 = AtomicU64::new(0);
 
-/// Wpisuje do mapy wynik zapisany w `w_toku`. Po przerwaniu w dowolnym miejscu można to bezpiecznie powtórzyć:
-/// wartość sprzed synchronizacji i wartość już przyjęta dają ten sam wynik, a nowsza zmiana z edytora zostaje.
+/// Stan mapy gotowy do zmiany; blokadę trzyma wołający. Najpierw wpisuje wynik z `w_toku`, bo ponowione po zmianie
+/// mogłoby ją cofnąć, np. przywrócenie zdjęcia. Można to bezpiecznie powtórzyć po przerwaniu w dowolnym miejscu.
+pub fn stan_do_zmiany(mapa: &Path) -> Result<Stan, String> {
+    let mut s = stan::wczytaj(mapa)?;
+    if !jest(mapa) {
+        return Ok(s);
+    }
+    let mut p = wczytaj(mapa)?;
+    let Some(t) = &p.w_toku else { return Ok(s) };
+    let teraz = Dane::z(&s, stan::ustawienia(mapa)?);
+    let koniec = polacz(Some(&t.nasze), &teraz, &t.razem);
+    if koniec != teraz {
+        p.przebuduj = true;
+        zapisz(mapa, &p)?;
+        if koniec.ustawienia != teraz.ustawienia {
+            stan::zapisz_ustawienia(mapa, &koniec.ustawienia)?;
+        }
+        koniec.wpisz(&mut s);
+        s.nadaj_kolory();
+        stan::zapisz(mapa, &s)?;
+    }
+    p.baza = p.w_toku.take().map(|t| t.razem);
+    zapisz(mapa, &p)?;
+    Ok(s)
+}
+
+/// Wpisuje przyjęte zmiany do mapy i na stronę.
 fn dokoncz(mapa: &Path) -> Result<bool, String> {
     let _blokada = stan::zablokuj(mapa)?;
+    let s = stan_do_zmiany(mapa)?;
     let mut p = wczytaj(mapa)?;
-    let mut s = stan::wczytaj(mapa)?;
-    if let Some(t) = &p.w_toku {
-        let teraz = Dane::z(&s, stan::ustawienia(mapa)?);
-        let koniec = polacz(Some(&t.nasze), &teraz, &t.razem);
-        if koniec != teraz {
-            p.przebuduj = true;
-            zapisz(mapa, &p)?;
-            if koniec.ustawienia != teraz.ustawienia {
-                stan::zapisz_ustawienia(mapa, &koniec.ustawienia)?;
-            }
-            koniec.wpisz(&mut s);
-            s.nadaj_kolory();
-            stan::zapisz(mapa, &s)?;
-        }
-    }
-    if let Some(t) = p.w_toku.take() {
-        p.baza = Some(t.razem);
-        zapisz(mapa, &p)?;
-    }
     if !p.przebuduj && mapa.join("strona/dane.js").exists() {
         return Ok(false);
     }
@@ -432,7 +439,7 @@ mod tests {
 
     fn zmien(mapa: &Path, f: impl FnOnce(&mut Stan)) {
         let _b = stan::zablokuj(mapa).unwrap();
-        let mut s = stan::wczytaj(mapa).unwrap();
+        let mut s = stan_do_zmiany(mapa).unwrap();
         f(&mut s);
         stan::zapisz(mapa, &s).unwrap();
     }
@@ -571,6 +578,20 @@ mod tests {
             synchronizuj(&b, &wb).unwrap();
             synchronizuj(&a, &wa).unwrap();
             assert_eq!((nazwa(&a), nazwa(&b)), ("trzecia".into(), "trzecia".into()), "{po_wpisaniu}");
+        }
+
+        // Usunięcie przyjęte, ale zapis `w_toku` został. Przywrócenie zrobione przed ponowieniem ma zostać.
+        let stare = wczytaj(&b).unwrap().baza.unwrap();
+        zmien(&a, |s| s.usun(std::slice::from_ref(&cztery), true));
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        let w_toku = Some(WToku { nasze: stare.clone(), razem: wczytaj(&b).unwrap().baza.unwrap() });
+        zapisz(&b, &Polaczenie { baza: Some(stare), w_toku, ..wczytaj(&b).unwrap() }).unwrap();
+        zmien(&b, |s| s.usun(std::slice::from_ref(&cztery), false));
+        synchronizuj(&b, &wb).unwrap();
+        synchronizuj(&a, &wa).unwrap();
+        for m in [&a, &b] {
+            assert!(stan::wczytaj(m).unwrap().zdjecia.iter().any(|z| z.id == cztery));
         }
 
         // Ten sam plik dodany u obu przed synchronizacją: usunięcie zostaje, kto by go nie zrobił.
