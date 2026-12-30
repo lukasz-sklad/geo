@@ -551,7 +551,7 @@ window.startMapy = () => {
 window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
 
 D.zdjecia.sort(porownajNazwy);
-document.title = D.tytul;
+document.title = D.edycja ? "Konfigurator Mapy" : D.tytul;
 $("tytul").textContent = D.tytul;
 $("edycja").addEventListener("change", zapiszOpis);
 $("edycja").addEventListener("submit", (e) => {
