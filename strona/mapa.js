@@ -509,6 +509,7 @@ async function sprawdzSynchro() {
 }
 
 const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
+const tenSam = (a, b) => a.nazwa === b.nazwa && a.tekst === b.tekst;
 const opisZPol = () => ({ nazwa: $("e-nazwa").value.trim(), tekst: $("e-tekst").value.trim() });
 
 /** `z.szkic` to opis, którego serwer jeszcze nie potwierdził: w trakcie zapisu albo po błędzie. */
@@ -525,6 +526,7 @@ function zapiszOpis() {
   const z = otwarte.zdjecia[otwarte.i];
   const szkic = opisZPol();
   z.szkic = szkic;
+  zachowajSzkice();
   pokazStanOpisu(z);
   kolejkaOpisow = kolejkaOpisow.then(() => wyslijOpis(z, szkic));
 }
@@ -549,6 +551,7 @@ async function wyslijOpis(z, szkic) {
     if (bladStrony) wynik = `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`;
     Object.assign(z, { nazwa: szkic.nazwa || z.plik, tekst: szkic.tekst });
     if (z.szkic === szkic) delete z.szkic;
+    zachowajSzkice();
   } catch (e) {
     szkic.blad = `Nie zapisano: ${e.message}`;
     komunikat(`Nie zapisano opisu zdjęcia ${z.plik}: ${e.message}`);
@@ -558,21 +561,33 @@ async function wyslijOpis(z, szkic) {
   pokazStanOpisu(z, wynik);
 }
 
+let zgubione = []; // niezapisane opisy zdjęć, których nie ma na mapie
+
+/**
+ * Jedyna kopia wszystkich niezapisanych opisów, która przetrwa odświeżenie, razem z tekstem jeszcze w polach.
+ * Opis znika z niej dopiero po zapisie na serwerze albo odrzuceniu. Zwraca false, gdy przeglądarka jej nie przyjęła.
+ */
+function zachowajSzkice() {
+  const teraz = otwarte?.zdjecia[otwarte.i];
+  const szkice = zgubione.map((s) => ({ ...s, zgubiony: true }));
+  for (const z of D.zdjecia) {
+    const opis = z === teraz ? opisZPol() : z.szkic;
+    if (opis && (z.szkic || !tenSam(opis, zapisanyOpis(z)))) {
+      szkice.push({ id: z.id, sciezka: z.sciezka, nazwa: opis.nazwa, tekst: opis.tekst });
+    }
+  }
+  try {
+    szkice.length ? sessionStorage.setItem("szkice", JSON.stringify(szkice)) : sessionStorage.removeItem("szkice");
+    return true;
+  } catch {
+    return !szkice.length;
+  }
+}
+
 /** Odświeża dane z serwera, a niezapisane opisy przenosi przez odświeżenie. */
 function przeladuj() {
-  const teraz = otwarte?.zdjecia[otwarte.i];
-  if (teraz) {
-    const [pola, znane] = [opisZPol(), teraz.szkic ?? zapisanyOpis(teraz)];
-    if (pola.nazwa !== znane.nazwa || pola.tekst !== znane.tekst) teraz.szkic = pola; // jeszcze w polu
-  }
-  const szkice = D.zdjecia.filter((z) => z.szkic).map(({ id, sciezka, szkic }) => ({ id, sciezka, ...szkic }));
-  try {
-    if (szkice.length) sessionStorage.setItem("szkice", JSON.stringify(szkice));
-  } catch {
-    komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
-    return;
-  }
-  location.reload();
+  if (zachowajSzkice()) location.reload();
+  else komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
 }
 
 /**
@@ -580,36 +595,31 @@ function przeladuj() {
  * Opis zdjęcia, którego nie ma na mapie, czeka w menu, aż zdjęcie wróci albo ktoś go odrzuci.
  */
 function przywrocSzkice() {
-  let nowe = [];
-  let czekajace = [];
+  let szkice = [];
   try {
-    nowe = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
-    czekajace = JSON.parse(sessionStorage.getItem("zgubione")) ?? [];
+    szkice = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
   } catch {}
-  const zgubione = [];
   let pierwsze = null;
   let ubylo = false;
-  for (const szkic of [...nowe, ...czekajace]) {
+  for (const { zgubiony, ...szkic } of szkice) {
     const { id, sciezka, nazwa, tekst } = szkic;
     const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.sciezka === sciezka);
+    if (z && tenSam(szkic, zapisanyOpis(z))) continue; // serwer zdążył go zapisać przed odświeżeniem
     if (z?.lat == null || z.szkic) {
       zgubione.push(szkic);
-      ubylo ||= nowe.includes(szkic);
+      ubylo ||= !zgubiony;
       continue;
     }
     z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
     pierwsze ??= z;
   }
-  try {
-    sessionStorage.setItem("zgubione", JSON.stringify(zgubione)); // przed usunięciem poprzedniej kopii
-    sessionStorage.removeItem("szkice");
-  } catch {}
-  rysujZgubione(zgubione);
   if (pierwsze) otworz(pierwsze);
+  zachowajSzkice();
+  rysujZgubione();
   if (ubylo) komunikat("Zdjęcia z niezapisanym opisem nie ma już na mapie. Opis czeka na górze menu.");
 }
 
-function rysujZgubione(zgubione) {
+function rysujZgubione() {
   $("zgubione").hidden = !zgubione.length;
   $("lista-zgubionych").replaceChildren(
     ...zgubione.map((szkic) => {
@@ -617,11 +627,11 @@ function rysujZgubione(zgubione) {
       b.setAttribute("aria-label", `Odrzuć niezapisany opis zdjęcia ${szkic.sciezka}`);
       b.addEventListener("click", () => {
         if (!confirm(`Odrzucić niezapisany opis zdjęcia ${szkic.sciezka}? Nie da się go odzyskać.`)) return;
-        const reszta = zgubione.filter((s) => s !== szkic);
-        try {
-          sessionStorage.setItem("zgubione", JSON.stringify(reszta));
-        } catch {}
-        rysujZgubione(reszta);
+        const poprzednie = zgubione;
+        zgubione = zgubione.filter((s) => s !== szkic);
+        if (zachowajSzkice()) return rysujZgubione();
+        zgubione = poprzednie;
+        komunikat("Nie udało się odrzucić opisu. Spróbuj jeszcze raz.");
       });
       return el(
         "div",
@@ -661,6 +671,7 @@ if (D.edycja) {
   $("wersja").textContent = `Geo-mapa ${D.wersja}`;
 }
 $("tytul").textContent = D.tytul;
+$("edycja").addEventListener("input", zachowajSzkice); // zwykłe odświeżenie w trakcie pisania
 $("edycja").addEventListener("change", zapiszOpis);
 $("edycja").addEventListener("submit", (e) => {
   e.preventDefault();
