@@ -33,7 +33,7 @@ function komunikat(tekst) {
   $("komunikat").hidden = !tekst;
 }
 
-/** Przy starcie nie zastępuje poprzedniego komunikatu, bo może w nim być jedyna kopia niezapisanego opisu. */
+/** Przy starcie może być kilka komunikatów naraz, więc następny nie zastępuje poprzedniego. */
 function dopisz(tekst) {
   komunikat([$("komunikat").textContent, tekst].filter(Boolean).join("\n\n"));
 }
@@ -575,26 +575,63 @@ function przeladuj() {
   location.reload();
 }
 
-/** Po ponownym skanie zdjęcie może mieć nowe id, wtedy poznajemy je po miejscu w folderach. */
+/**
+ * Po ponownym skanie zdjęcie może mieć nowe id, wtedy poznajemy je po miejscu w folderach.
+ * Opis zdjęcia, którego nie ma na mapie, czeka w menu, aż zdjęcie wróci albo ktoś go odrzuci.
+ */
 function przywrocSzkice() {
-  let szkice = [];
+  let nowe = [];
+  let czekajace = [];
   try {
-    szkice = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
-    sessionStorage.removeItem("szkice");
+    nowe = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
+    czekajace = JSON.parse(sessionStorage.getItem("zgubione")) ?? [];
   } catch {}
   const zgubione = [];
   let pierwsze = null;
-  for (const { id, sciezka, nazwa, tekst } of szkice) {
+  let ubylo = false;
+  for (const szkic of [...nowe, ...czekajace]) {
+    const { id, sciezka, nazwa, tekst } = szkic;
     const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.sciezka === sciezka);
-    if (z?.lat == null) {
-      zgubione.push(`${sciezka}: ${[nazwa, tekst].filter(Boolean).join(", ")}`);
+    if (z?.lat == null || z.szkic) {
+      zgubione.push(szkic);
+      ubylo ||= nowe.includes(szkic);
       continue;
     }
     z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
     pierwsze ??= z;
   }
+  try {
+    sessionStorage.setItem("zgubione", JSON.stringify(zgubione)); // przed usunięciem poprzedniej kopii
+    sessionStorage.removeItem("szkice");
+  } catch {}
+  rysujZgubione(zgubione);
   if (pierwsze) otworz(pierwsze);
-  if (zgubione.length) komunikat(`Tych zdjęć nie ma już na mapie, opis nie został zapisany. ${zgubione.join("; ")}`);
+  if (ubylo) komunikat("Zdjęcia z niezapisanym opisem nie ma już na mapie. Opis czeka na górze menu.");
+}
+
+function rysujZgubione(zgubione) {
+  $("zgubione").hidden = !zgubione.length;
+  $("lista-zgubionych").replaceChildren(
+    ...zgubione.map((szkic) => {
+      const b = el("button", { type: "button", className: "przycisk", textContent: "Odrzuć opis" });
+      b.setAttribute("aria-label", `Odrzuć niezapisany opis zdjęcia ${szkic.sciezka}`);
+      b.addEventListener("click", () => {
+        if (!confirm(`Odrzucić niezapisany opis zdjęcia ${szkic.sciezka}? Nie da się go odzyskać.`)) return;
+        const reszta = zgubione.filter((s) => s !== szkic);
+        try {
+          sessionStorage.setItem("zgubione", JSON.stringify(reszta));
+        } catch {}
+        rysujZgubione(reszta);
+      });
+      return el(
+        "div",
+        { className: "zgubiony" },
+        el("h3", { textContent: szkic.sciezka }),
+        el("p", { textContent: [szkic.nazwa, szkic.tekst].filter(Boolean).join("\n") }),
+        b,
+      );
+    }),
+  );
 }
 
 // ---- Start -------------------------------------------------------------------------------------
