@@ -503,9 +503,9 @@ mod tests {
         skanuj(&fa, &a, Zgody::default()).unwrap();
         zmien(&b, |s| s.usun(std::slice::from_ref(&jeden), true));
         zmien(&b, |s| s.opisz(&cztery, "Cztery", ""));
-        synchronizuj(&a, &wa).unwrap();
         synchronizuj(&b, &wb).unwrap();
         synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
         for m in [&a, &b] {
             let s = stan::wczytaj(m).unwrap();
             assert!(s.usuniete.iter().any(|z| z.id == jeden) && s.zdjecia.iter().all(|z| z.id != jeden));
