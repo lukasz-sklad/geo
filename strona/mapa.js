@@ -194,6 +194,7 @@ function pokazNaMapie(z) {
 function otworz(z) {
   const zdjecia = D.zdjecia.filter((x) => x.lat != null && grupaZdjecia(x) === grupaZdjecia(z));
   const i = zdjecia.indexOf(z);
+  odlozPola();
   otwarte = { zdjecia, i };
   $("foto").src = `zdjecia/${z.id}.jpg`;
   $("foto").alt = z.nazwa;
@@ -222,6 +223,7 @@ function otworz(z) {
 }
 
 function zamknij() {
+  odlozPola();
   otwarte = null;
   $("karta").hidden = true;
 }
@@ -561,6 +563,18 @@ async function wyslijOpis(z, szkic) {
   pokazStanOpisu(z, wynik);
 }
 
+/** Przed zamknięciem karty bez wyjścia z pola, np. przez odpowiedź serwera w trakcie pisania. */
+function odlozPola() {
+  if (!D.edycja || !otwarte) return;
+  const z = otwarte.zdjecia[otwarte.i];
+  const pola = opisZPol();
+  if (tenSam(pola, z.szkic ?? zapisanyOpis(z))) return;
+  z.szkic = { ...pola, blad: NIEZAPISANY };
+  zachowajSzkice();
+  dopisz(`Opis zdjęcia ${z.plik} nie jest jeszcze zapisany. Otwórz to zdjęcie i zapisz go.`);
+}
+const NIEZAPISANY = "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz.";
+
 let zgubione = []; // niezapisane opisy zdjęć, których nie ma na mapie
 
 /**
@@ -610,7 +624,7 @@ function przywrocSzkice() {
       ubylo ||= !zgubiony;
       continue;
     }
-    z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
+    z.szkic = { nazwa, tekst, blad: NIEZAPISANY };
     pierwsze ??= z;
   }
   if (pierwsze) otworz(pierwsze);
