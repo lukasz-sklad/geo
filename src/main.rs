@@ -8,6 +8,7 @@ mod stan;
 mod strona;
 mod wspolna;
 mod wysylka;
+mod zamaz;
 
 use skan::Zgody;
 use std::ffi::OsStr;

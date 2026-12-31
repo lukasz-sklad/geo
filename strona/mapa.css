@@ -46,6 +46,22 @@ summary { cursor: pointer; font-weight: 600; font-size: 1rem; }
 .zgubiony { margin-top: 10px; font-size: .875rem; overflow-wrap: anywhere; }
 .zgubiony h3 { margin: 0; font-size: inherit; }
 .zgubiony p { margin: 4px 0 8px; white-space: pre-line; }
+#zamazywanie { border-top: 1px solid var(--linia); padding: 12px 0; font-size: .875rem; }
+#zamazywanie label { display: flex; gap: 8px; align-items: center; }
+#zamazywanie input { width: 18px; height: 18px; flex: none; accent-color: var(--akcent); }
+#okno { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; padding: 10px 14px; background: var(--tlo); color: var(--tekst); }
+#okno[open] { display: flex; flex-direction: column; gap: 10px; }
+#okno header, #okno-opcje { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+#okno-nazwa { flex: 1 1 200px; }
+#okno select { font: inherit; color: inherit; background: #2a2a2a; border: 1px solid var(--linia); border-radius: 6px; padding: 5px 8px; }
+#okno-stan { color: var(--cichy); font-size: .875rem; }
+#scena { flex: 1; min-height: 0; display: grid; place-items: center; }
+#plotno { position: relative; touch-action: none; user-select: none; }
+#okno-foto { display: block; }
+#plotno.rysuje { cursor: crosshair; }
+#pola { position: absolute; inset: 0; }
+.pole { position: absolute; padding: 0; outline: 2px solid #ffd54a; outline-offset: 1px; background: #ffd54a33; }
+.pole:hover { outline-color: #ff5a4d; background: #ff5a4d66; }
 .pusto, #podpowiedz { color: var(--cichy); font-size: .875rem; margin: 6px 0; }
 
 main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }

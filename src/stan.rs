@@ -1,6 +1,7 @@
 //! Pliki folderu mapy: `stan.json` (zdjęcia, pozycje, kolory) i `ustawienia.json` (edytuje użytkownik).
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,75 @@ pub struct Zdjecie {
     /// Skrót wyglądu: podobny dla tego samego zdjęcia w innym rozmiarze albo jakości.
     #[serde(default)]
     pub odcisk: Option<u64>,
+}
+
+/// Prostokąt do zamazania w dziesięciotysięcznych częściach zdjęcia, więc pasuje do każdego rozmiaru.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Pole {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl Pole {
+    pub fn poprawne(&self) -> bool {
+        let miesci = |a: u16, d: u16| d > 0 && u32::from(a) + u32::from(d) <= 10_000;
+        miesci(self.x, self.w) && miesci(self.y, self.h)
+    }
+
+    fn zawiera_srodek(&self, p: &Pole) -> bool {
+        let w = |a: u16, d: u16, b: u16, e: u16| {
+            let srodek = 2 * u32::from(b) + u32::from(e);
+            (2 * u32::from(a)..=2 * (u32::from(a) + u32::from(d))).contains(&srodek)
+        };
+        w(self.x, self.w, p.x, p.w) && w(self.y, self.h, p.y, p.h)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Tryb {
+    /// Tak jak ustawiono dla wszystkich zdjęć.
+    #[default]
+    Ogolny,
+    Tak,
+    Nie,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+pub struct Zamazanie {
+    /// `None`: zdjęcie nie było jeszcze sprawdzone.
+    pub pola: Option<Vec<Pole>>,
+    pub tryb: Tryb,
+    /// Pola poprawione przez człowieka; samo wykrywanie już ich nie zmienia.
+    pub reczne: bool,
+}
+
+/// Poprawka człowieka przy jednym zdjęciu. Zmiany, a nie cała lista: okno edytora może nie znać pól, które
+/// w międzyczasie znalazł program albo dodała druga osoba, i nie może ich skasować.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Poprawka {
+    pub dodaj: Vec<Pole>,
+    pub usun: Vec<Pole>,
+    /// Dodać też to, co znajdzie program.
+    pub szukaj: bool,
+    pub tryb: Option<Tryb>,
+    /// Wynik wykrywania. Potrzebny przy `szukaj` i przy zdjęciu, które nie było jeszcze sprawdzone.
+    #[serde(skip)]
+    pub wykryte: Option<Vec<Pole>>,
+}
+
+impl Poprawka {
+    pub fn zmienia_pola(&self) -> bool {
+        self.szukaj || !self.dodaj.is_empty() || !self.usun.is_empty()
+    }
+
+    /// Limit dotyczy tylko dodawania: po scaleniu zmian dwóch osób pól może być więcej i trzeba móc je zdjąć.
+    pub fn za_duzo(&self, jest: usize) -> bool {
+        !self.dodaj.is_empty() && jest + self.dodaj.len() > 300
+    }
 }
 
 /// Plik z folderu na tym komputerze (wspólna mapa ma też zdjęcia, których tu nie ma).
@@ -98,6 +168,11 @@ pub struct Stan {
     /// Usunięte na zawsze. Zostaje samo `id`, żeby zdjęcie nie wróciło z folderu ani z drugiego komputera.
     #[serde(default)]
     pub skasowane: BTreeSet<String>,
+    /// Zamazywanie twarzy i tablic na wszystkich zdjęciach.
+    #[serde(default)]
+    pub zamazuj: bool,
+    #[serde(default)]
+    pub zamazane: BTreeMap<String, Zamazanie>,
     /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
     #[serde(default)]
     pub tutaj: BTreeMap<String, Lokalny>,
@@ -162,6 +237,86 @@ impl Stan {
         self.usuniete = zostaja;
         self.skasowane.extend(kosz.into_iter().map(|z| z.id));
         self.reczne.retain(|r| !self.skasowane.contains(&r.id));
+        self.zamazane.retain(|id, _| !self.skasowane.contains(id));
+    }
+
+    pub fn zamazuje(&self, id: &str) -> bool {
+        match self.zamazane.get(id).map(|z| z.tryb).unwrap_or_default() {
+            Tryb::Ogolny => self.zamazuj,
+            Tryb::Tak => true,
+            Tryb::Nie => false,
+        }
+    }
+
+    /// Pola do zamazania na stronie. `None`: zdjęcie czeka na sprawdzenie i klient nie może go jeszcze zobaczyć.
+    pub fn pola(&self, id: &str) -> Option<&[Pole]> {
+        if self.zamazuje(id) {
+            self.zamazane.get(id)?.pola.as_deref()
+        } else {
+            Some(&[])
+        }
+    }
+
+    /// Nazwa kopii zależy od pól, bo przeglądarki pamiętają zdjęcia przez tydzień i pokazałyby poprzednią.
+    pub fn nazwa_zamazanego(id: &str, pola: &[Pole]) -> Option<String> {
+        const WERSJA: &str = "1"; // zmienić razem ze sposobem zamazywania
+        if pola.is_empty() {
+            return None;
+        }
+        let t = serde_json::to_string(pola).unwrap_or_default();
+        let skrot = Sha256::digest(format!("{WERSJA}{t}"));
+        Some(format!("{id}-{}", skrot.iter().take(5).map(|b| format!("{b:02x}")).collect::<String>()))
+    }
+
+    /// Nazwa pliku zdjęcia na stronie, bez rozszerzenia. `None`: jeszcze nie na stronę.
+    pub fn obraz(&self, id: &str) -> Option<String> {
+        let pola = self.pola(id)?;
+        Some(Self::nazwa_zamazanego(id, pola).unwrap_or_else(|| id.into()))
+    }
+
+    pub fn do_sprawdzenia(&self) -> Vec<String> {
+        self.zdjecia.iter().filter(|z| self.pola(&z.id).is_none()).map(|z| z.id.clone()).collect()
+    }
+
+    pub fn wykryte(&mut self, id: &str, pola: Vec<Pole>) {
+        if self.skasowane.contains(id) {
+            return; // usunięte na zawsze w trakcie wykrywania
+        }
+        let z = self.zamazane.entry(id.into()).or_default();
+        if z.pola.is_none() {
+            z.pola = Some(pola); // w trakcie wykrywania ktoś mógł zaznaczyć pola sam
+        }
+    }
+
+    /// Poprawki człowieka. Zaznaczenie pola włącza zamazywanie także wtedy, gdy ogólnie jest wyłączone.
+    /// Zwraca, ile miejsc doszło z wykrywania.
+    pub fn popraw_zamazanie(&mut self, id: &str, p: Poprawka) -> usize {
+        let bylo = self.zamazuje(id);
+        let z = self.zamazane.entry(id.into()).or_default();
+        let mut znalezione = 0;
+        if p.zmienia_pola() {
+            // Niesprawdzone zdjęcie po dodaniu ręcznego pola uchodziłoby za sprawdzone, więc dostaje też wykryte.
+            let szukaj = p.szukaj || z.pola.is_none();
+            let mut pola = z.pola.take().unwrap_or_default();
+            for w in p.wykryte.into_iter().flatten().filter(|_| szukaj) {
+                if !pola.iter().any(|x| x.zawiera_srodek(&w)) {
+                    pola.push(w);
+                    znalezione += 1;
+                }
+            }
+            pola.retain(|x| !p.usun.contains(x));
+            if !bylo && (!p.dodaj.is_empty() || znalezione > 0) {
+                z.tryb = Tryb::Tak;
+            }
+            for d in p.dodaj {
+                if !pola.contains(&d) {
+                    pola.push(d);
+                }
+            }
+            (z.pola, z.reczne) = (Some(pola), true);
+        }
+        z.tryb = p.tryb.unwrap_or(z.tryb);
+        znalezione
     }
 
     /// Pary, które wyglądają na to samo zdjęcie w innym rozmiarze lub jakości. Tylko podpowiedź dla człowieka.
@@ -179,10 +334,16 @@ impl Stan {
     /// ponownym eksporcie rozpoznaje się po ścieżce. We wspólnej mapie tylko zdjęcia z folderu tego komputera.
     pub fn dopisz_folder(&mut self, folder: &str, wspolna: bool) {
         let mapa = self.zdjecia.iter().chain(&self.usuniete).filter(|_| !wspolna).map(|z| &z.sciezka);
-        let wprost: HashSet<String> = mapa.chain(self.tutaj.keys()).filter(|p| !p.contains('/')).cloned().collect();
-        // Plik z podfolderu o tej samej nazwie też dostaje folder, żeby dwa zdjęcia nie miały jednej ścieżki.
-        let bez =
-            |p: &str| wprost.contains(p) || p.strip_prefix(folder).and_then(|p| p.strip_prefix('/')).is_some_and(|p| wprost.contains(p));
+        let sciezki: HashSet<String> = mapa.chain(self.tutaj.keys()).cloned().collect();
+        // Plik z podfolderu o tej samej nazwie też dostaje folder, żeby dwa zdjęcia nie miały jednej ścieżki. Głębsze
+        // też, jeśli zajęte są wszystkie płytsze, tak jak w `sciezka_wzgledna`.
+        let bez = |p: &str| {
+            let mut ostatnia = p;
+            while let Some(p) = ostatnia.strip_prefix(folder).and_then(|p| p.strip_prefix('/')).filter(|p| sciezki.contains(*p)) {
+                ostatnia = p;
+            }
+            !ostatnia.contains('/') && sciezki.contains(ostatnia)
+        };
         let nasze: HashSet<String> = self.tutaj.iter().filter(|(p, _)| bez(p)).map(|(_, l)| l.id.clone()).collect();
         let zmien = |id: &str, sciezka: &mut String| {
             let tak = bez(sciezka) && (!wspolna || nasze.contains(id));
@@ -425,6 +586,74 @@ mod tests {
         // Zdjęcie, które ma już folder, zostaje w nim.
         s.doloz(Path::new("/drugi"), vec![z("1", "drugi/a.jpg", "t")]);
         assert_eq!(s.zdjecia[0].sciezka, "lukasz/a.jpg");
+    }
+
+    #[test]
+    fn zamazywanie_ogolne_i_przy_zdjeciu() {
+        let p = vec![Pole { x: 1, y: 2, w: 3, h: 4 }];
+        let mut s = Stan { zdjecia: vec![z("a1", "a.jpg", "t"), z("a2", "b.jpg", "t")], ..Default::default() };
+        assert_eq!((s.obraz("a1"), s.do_sprawdzenia().len()), (Some("a1".into()), 0));
+        // Włączone: dopóki zdjęcie nie jest sprawdzone, nie ma go na stronie.
+        s.zamazuj = true;
+        assert_eq!((s.obraz("a1"), s.do_sprawdzenia().len()), (None, 2));
+        s.wykryte("a1", p.clone());
+        s.wykryte("a2", vec![]);
+        let nazwa = s.obraz("a1").unwrap();
+        assert!(nazwa.starts_with("a1-") && s.obraz("a2").unwrap() == "a2" && s.do_sprawdzenia().is_empty());
+        let tryb = |t| Poprawka { tryb: Some(t), ..Default::default() };
+        s.popraw_zamazanie("a1", tryb(Tryb::Nie));
+        assert_eq!(s.obraz("a1").unwrap(), "a1");
+        // Ręczne pole działa bez ustawienia ogólnego, a wykrywanie go nie zastąpi.
+        s.zamazuj = false;
+        s.popraw_zamazanie("a2", Poprawka { dodaj: p.clone(), ..Default::default() });
+        s.wykryte("a2", vec![]);
+        assert_eq!((s.zamazane["a2"].tryb, s.pola("a2")), (Tryb::Tak, Some(&p[..])));
+        // Inne pola to inna nazwa pliku.
+        s.popraw_zamazanie("a1", Poprawka { dodaj: vec![Pole { x: 2, ..p[0] }], usun: p.clone(), ..tryb(Tryb::Tak) });
+        assert_eq!(s.pola("a1").unwrap(), [Pole { x: 2, ..p[0] }]);
+        assert_ne!(s.obraz("a1").unwrap(), nazwa);
+        assert!(!Pole { x: 9000, y: 0, w: 1001, h: 1 }.poprawne() && !Pole { x: 0, y: 0, w: 0, h: 1 }.poprawne());
+    }
+
+    #[test]
+    fn reczne_pole_nie_kasuje_wykrytych() {
+        let pole = |x| Pole { x, y: 0, w: 100, h: 100 };
+        let dodaj = |x| Poprawka { dodaj: vec![pole(x)], ..Default::default() };
+        let mut s = Stan { zdjecia: vec![z("a1", "a.jpg", "t"), z("a2", "b.jpg", "t")], zamazuj: true, ..Default::default() };
+        assert!(dodaj(1).za_duzo(300) && !dodaj(1).za_duzo(299));
+        assert!(!Poprawka { usun: vec![pole(1)], tryb: Some(Tryb::Nie), ..Default::default() }.za_duzo(400));
+        // Program skończył szukać, gdy okno było już otwarte bez ramek.
+        s.wykryte("a1", vec![pole(1000), pole(2000)]);
+        assert_eq!(s.popraw_zamazanie("a1", dodaj(5000)), 0);
+        assert_eq!(s.pola("a1").unwrap(), [pole(1000), pole(2000), pole(5000)]);
+        // Zdjęcie jeszcze niesprawdzone: razem z ręcznym polem dostaje wykryte.
+        let p = Poprawka { wykryte: Some(vec![pole(1000)]), ..dodaj(5000) };
+        assert_eq!((s.popraw_zamazanie("a2", p), s.pola("a2").unwrap()), (1, &[pole(1000), pole(5000)][..]));
+        // Ponowne szukanie nie powtarza zaznaczonych miejsc, a zdjęte pole wraca tylko na życzenie.
+        s.popraw_zamazanie("a2", Poprawka { usun: vec![pole(1000)], wykryte: Some(vec![pole(1000)]), ..Default::default() });
+        assert_eq!(s.pola("a2").unwrap(), [pole(5000)]);
+        let szukaj = Poprawka { szukaj: true, wykryte: Some(vec![pole(1000), pole(5010)]), ..Default::default() };
+        assert_eq!((s.popraw_zamazanie("a2", szukaj), s.pola("a2").unwrap()), (1, &[pole(5000), pole(1000)][..]));
+        // Wykrywanie, które skończyło się po usunięciu na zawsze, niczego nie zapisuje.
+        s.usun(&["a1".into()], true);
+        s.skasuj(&["a1".into()]);
+        s.wykryte("a1", vec![pole(1)]);
+        assert!(!s.zamazane.contains_key("a1"));
+    }
+
+    #[test]
+    fn dopisany_folder_na_kilku_poziomach() {
+        let sciezki = |s: &Stan| s.zdjecia.iter().map(|z| z.sciezka.clone()).collect::<Vec<_>>();
+        let mapa =
+            |p: &[&str]| Stan { zdjecia: p.iter().enumerate().map(|(i, p)| z(&i.to_string(), p, "t")).collect(), ..Default::default() };
+        let mut s = mapa(&["a.jpg", "f/a.jpg", "f/f/a.jpg", "f/f/f/f/a.jpg"]);
+        for _ in 0..2 {
+            s.dopisz_folder("f", false);
+            assert_eq!(sciezki(&s), ["f/a.jpg", "f/f/a.jpg", "f/f/f/a.jpg", "f/f/f/f/a.jpg"]);
+        }
+        let mut s = mapa(&["a.jpg", "f/f/a.jpg"]);
+        s.dopisz_folder("f", false);
+        assert_eq!(sciezki(&s), ["f/a.jpg", "f/f/a.jpg"]);
     }
 
     #[test]

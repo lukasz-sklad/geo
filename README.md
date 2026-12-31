@@ -69,6 +69,23 @@ nie usuwa ze wspólnej mapy, robi to dopiero „Usuń zdjęcie z mapy” albo ko
 trzymać przez czas ustawiony w wiadrze jako „soft delete” (domyślnie 7 dni), a dawny spis z opisem zostaje w historii
 zmian `mapa.json`. Na mapie zostaje tylko skrót zdjęcia, żeby nie wróciło przy dodaniu folderu. Od tej chwili wszyscy potrzebują v2027.7 lub nowszej: starsza poprosi o aktualizację.
 
+## Zamazywanie twarzy i tablic
+
+„Zamazuj twarze i tablice na wszystkich zdjęciach” w menu edytora działa na całej wspólnej mapie, także na zdjęciach
+dodanych później. Wykrywanie działa na komputerze, zdjęcia nie są nigdzie wysyłane. Zdjęcie, które ma być zamazane,
+a nie zostało jeszcze sprawdzone, nie trafia na stronę klienta.
+
+Przycisk „Zamazywanie i podgląd” przy zdjęciu otwiera duże okno: przeciągnięcie zaznacza miejsce, kliknięcie ramki
+ją zdejmuje, a „Podgląd” pokazuje to, co zobaczy klient. Każde zdjęcie można też zamazywać albo nie, niezależnie
+od ustawienia dla wszystkich.
+
+- Program może coś przeoczyć albo zamazać niepotrzebnie. Przed wysłaniem strony warto użyć „Przejrzyj zdjęcia”.
+- Wersje bez zamazania zostają na komputerach i w prywatnym wiadrze wspólnej mapy, na stronie ich nie ma.
+- Zdjęcie wysłane wcześniej bez zamazania może zostać w pamięci przeglądarki klienta do tygodnia.
+- Zdjęcie ponownie wyeksportowane, więc o innej treści, jest sprawdzane od nowa i traci ręczne poprawki.
+
+Modele i ich licencje: [modele/README.md](modele/README.md).
+
 ## Strona w internecie
 
 1. W [konsoli Firebase](https://console.firebase.google.com) dodaj Firebase do projektu Google, w którym jest klucz map.

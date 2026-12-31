@@ -1,9 +1,11 @@
 //! Gotowa strona (`strona/`) oraz pliki CSV i KML (`eksport/`).
 
 use crate::skan::WERSJE;
-use crate::stan::{self, Punkt, Stan, Ustawienia, Zdjecie};
+use crate::stan::{self, Pole, Punkt, Stan, Ustawienia, Zdjecie};
+use crate::zamaz;
+use rayon::prelude::*;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -22,16 +24,24 @@ pub fn dane_js(s: &Stan, u: &Ustawienia, edycja: bool) -> String {
         .zdjecia
         .iter()
         .map(|z| (z, s.pozycja(z)))
-        .filter(|(_, p)| edycja || p.is_some())
+        .filter(|(z, p)| edycja || (p.is_some() && s.obraz(&z.id).is_some()))
         .map(|(z, p)| {
             let mut d = json!({
                 "id": z.id, "nazwa": s.nazwa(z), "tekst": s.tekst(z), "kat": z.kategoria, "pod": z.podkategoria, "czas": z.czas,
                 "lat": p.map(|p| p.lat), "lng": p.map(|p| p.lng),
             });
+            let obraz = s.obraz(&z.id);
             if edycja {
+                d["czeka"] = obraz.is_none().into();
+                let zam = s.zamazane.get(&z.id);
+                d["tryb"] = json!(zam.map(|z| z.tryb).unwrap_or_default());
+                d["pola"] = json!(zam.and_then(|z| z.pola.as_ref()));
                 d["reczna"] = s.reczna(z).is_some().into();
                 d["plik"] = z.nazwa().into();
                 d["sciezka"] = z.sciezka.as_str().into();
+            }
+            if let Some(o) = obraz.filter(|o| *o != z.id) {
+                d["obraz"] = o.into();
             }
             d
         })
@@ -41,6 +51,7 @@ pub fn dane_js(s: &Stan, u: &Ustawienia, edycja: bool) -> String {
     });
     if edycja {
         dane["wersja"] = crate::WERSJA.into();
+        dane["zamazuj"] = s.zamazuj.into();
         dane["usuniete"] =
             s.usuniete.iter().map(|z| json!({ "id": z.id, "nazwa": z.sciezka, "kat": z.kategoria, "pod": z.podkategoria })).collect();
         dane["powtorki"] = json!(s.powtorki());
@@ -48,11 +59,61 @@ pub fn dane_js(s: &Stan, u: &Ustawienia, edycja: bool) -> String {
     format!("window.DANE = {dane};\n")
 }
 
+/// Zamazane kopie dla strony i podglądu w edytorze. Zbędne znikają, brakujące powstają, np. po synchronizacji.
+fn zamazane_kopie(mapa: &Path, s: &Stan) -> Result<(), String> {
+    let kopie: Vec<(&str, String, &[Pole])> = s
+        .zdjecia
+        .iter()
+        .filter_map(|z| {
+            let pola = s.zamazane.get(&z.id)?.pola.as_deref()?; // także przy wyłączonym zamazywaniu, żeby włączenie było szybkie
+            Some((z.id.as_str(), Stan::nazwa_zamazanego(&z.id, pola)?, pola))
+        })
+        .collect();
+    let nazwy: HashSet<&str> = kopie.iter().map(|k| k.1.as_str()).collect();
+    for (w, ..) in WERSJE {
+        for f in pliki(&zamaz::folder(mapa, w))? {
+            let nazwa = f.file_name().to_string_lossy().into_owned();
+            if nazwa.strip_suffix(".jpg").is_some_and(|n| !nazwy.contains(n)) {
+                fs::remove_file(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
+            }
+        }
+    }
+    kopie.par_iter().try_for_each(|(id, nazwa, pola)| zamaz::przygotuj_kopie(mapa, id, nazwa, pola))
+}
+
+/// Pliki folderu, którego może jeszcze nie być. Inny błąd nie może ukryć, że kopie zostały.
+fn pliki(folder: &Path) -> Result<Vec<fs::DirEntry>, String> {
+    let blad = |e| format!("{}: {e}", folder.display());
+    match fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r.map_err(blad)?.map(|f| f.map_err(blad)).collect(),
+    }
+}
+
+/// Kasuje ze strony i z zamazanych kopie zdjęć usuniętych na zawsze, gdy budowanie strony nie doszło do końca.
+pub fn usun_kopie(mapa: &Path, skasowane: &BTreeSet<String>) -> Result<(), String> {
+    if skasowane.is_empty() {
+        return Ok(());
+    }
+    for folder in WERSJE.iter().flat_map(|(w, ..)| [zamaz::folder(mapa, w), mapa.join("strona").join(w)]) {
+        for f in pliki(&folder)? {
+            let nazwa = f.file_name().to_string_lossy().into_owned();
+            if nazwa.split(['-', '.']).next().is_some_and(|id| skasowane.contains(id)) {
+                fs::remove_file(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn buduj(mapa: &Path, s: &Stan) -> Result<(), String> {
     let u = stan::ustawienia(mapa)?;
     let cel = mapa.join("strona");
-    let na_mapie: Vec<(&Zdjecie, Punkt)> = s.zdjecia.iter().filter_map(|z| Some((z, s.pozycja(z)?))).collect();
-    let nazwy: HashSet<String> = na_mapie.iter().map(|(z, _)| format!("{}.jpg", z.id)).collect();
+    // Zdjęcie, które ma być zamazane, a nie było jeszcze sprawdzone, nie może trafić na stronę.
+    let na_mapie: Vec<(&Zdjecie, Punkt)> =
+        s.zdjecia.iter().filter(|z| s.obraz(&z.id).is_some()).filter_map(|z| Some((z, s.pozycja(z)?))).collect();
+    let nazwy: HashSet<String> = na_mapie.iter().filter_map(|(z, _)| Some(format!("{}.jpg", s.obraz(&z.id)?))).collect();
+    zamazane_kopie(mapa, s)?;
 
     for (w, ..) in WERSJE {
         let folder = cel.join(w);
@@ -64,7 +125,8 @@ pub fn buduj(mapa: &Path, s: &Stan) -> Result<(), String> {
             }
         }
         for n in &nazwy {
-            let (z, na) = (mapa.join("obrazy").join(w).join(n), folder.join(n));
+            let zrodlo = if n.contains('-') { zamaz::folder(mapa, w) } else { mapa.join("obrazy").join(w) };
+            let (z, na) = (zrodlo.join(n), folder.join(n));
             if !na.exists() && fs::hard_link(&z, &na).is_err() {
                 fs::copy(&z, &na).map_err(|e| format!("{}: {e}", z.display()))?;
             }
@@ -85,11 +147,12 @@ pub fn buduj(mapa: &Path, s: &Stan) -> Result<(), String> {
     stan::zapisz_plik(&eksport.join("bez_pozycji.csv"), format!("\u{feff}Plik\n{bez}").as_bytes())
 }
 
-fn adres(u: &Ustawienia, w: &str, z: &Zdjecie) -> String {
+fn adres(u: &Ustawienia, w: &str, s: &Stan, z: &Zdjecie) -> String {
+    let Some(obraz) = s.obraz(&z.id) else { return String::new() };
     match (u.adres_strony.trim_end_matches('/'), u.projekt_firebase.as_str()) {
         ("", "") => String::new(),
-        ("", projekt) => format!("https://{projekt}.web.app/{w}/{}.jpg", z.id),
-        (a, _) => format!("{a}/{w}/{}.jpg", z.id),
+        ("", projekt) => format!("https://{projekt}.web.app/{w}/{obraz}.jpg"),
+        (a, _) => format!("{a}/{w}/{obraz}.jpg"),
     }
 }
 
@@ -114,7 +177,7 @@ fn csv(z: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
             liczba(p.lng),
             // EXIF zapisuje datę jako 2022:12:09, a arkusz rozpoznaje 2022-12-09.
             pole(&z.czas.as_deref().unwrap_or("").replacen(':', "-", 2)),
-            pole(&adres(u, "zdjecia", z)),
+            pole(&adres(u, "zdjecia", s, z)),
         );
     }
     t
@@ -145,7 +208,7 @@ fn kml(lista: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
         }
         t += &format!("<Folder><name>{}</name>\n", xml(g.trim_end_matches('/')));
         for (z, p) in w_grupie {
-            let foto = adres(u, "miniatury", z);
+            let foto = adres(u, "miniatury", s, z);
             // Opis w KML to HTML zapisany w XML, dlatego tekst jest zabezpieczony dwa razy.
             let tekst = xml(s.tekst(z)).replace('\n', "<br>");
             let opis = if foto.is_empty() { xml(&tekst) } else { xml(&format!("<img src=\"{foto}\"><br>{tekst}")) };
@@ -161,7 +224,7 @@ fn kml(lista: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv, dane_js, pole, xml};
+    use super::{csv, dane_js, pole, usun_kopie, xml};
     use crate::stan::{Stan, Ustawienia};
 
     #[test]
@@ -180,6 +243,17 @@ mod tests {
             t.lines().nth(1).unwrap(),
             "\"1.jpg\";\"\";\"Ławki\";\"\";52,100000;21,250000;\"2022-12-09 13:49:59\";\"https://geo-test.web.app/zdjecia/ab.jpg\""
         );
+    }
+
+    #[test]
+    fn blad_kasowania_kopii_nie_ginie() {
+        let mapa = std::env::temp_dir().join(format!("geo-mapa-kopie-{}", std::process::id()));
+        std::fs::create_dir_all(mapa.join("obrazy/zamazane")).unwrap();
+        let id = ["ab".to_string()].into();
+        assert!(usun_kopie(&mapa, &id).is_ok()); // folderów jeszcze nie ma
+        std::fs::write(mapa.join("obrazy/zamazane/zdjecia"), "").unwrap(); // tego nie da się przejrzeć
+        assert!(usun_kopie(&mapa, &id).is_err());
+        std::fs::remove_dir_all(&mapa).unwrap();
     }
 
     #[test]

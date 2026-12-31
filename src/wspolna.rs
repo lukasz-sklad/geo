@@ -5,7 +5,7 @@
 
 use crate::dostep::{token_google, Google, Token};
 use crate::skan::{obraz, WERSJE};
-use crate::stan::{self, Reczna, Stan, Ustawienia, Zdjecie};
+use crate::stan::{self, Pole, Reczna, Stan, Ustawienia, Zamazanie, Zdjecie};
 use crate::strona;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -15,12 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-/// Format 2 dopiero po usunięciu czegoś na zawsze: starszy program zgubiłby tę listę, więc ma poprosić o aktualizację.
-fn format(skasowane: &BTreeSet<String>) -> u32 {
-    if skasowane.is_empty() {
-        1
-    } else {
-        2
+/// Numer rośnie dopiero, gdy na mapie jest coś, co starszy program by zgubił. Wtedy prosi on o aktualizację.
+/// 2: usunięte na zawsze, 3: zamazywanie.
+fn format(d: &Dane) -> u32 {
+    match (d.zamazuj || !d.zamazane.is_empty(), d.skasowane.is_empty()) {
+        (true, _) => 3,
+        (false, false) => 2,
+        (false, true) => 1,
     }
 }
 
@@ -41,6 +42,10 @@ struct Dane {
     /// Usunięte na zawsze. Lista tylko rośnie i wygrywa z każdą inną zmianą.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     skasowane: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    zamazuj: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    zamazane: BTreeMap<String, Zamazanie>,
 }
 
 /// `wspolna.json` w folderze mapy.
@@ -82,24 +87,28 @@ fn zapisz(mapa: &Path, p: &Polaczenie) -> Result<(), String> {
 impl Dane {
     fn z(s: &Stan, u: Ustawienia) -> Self {
         let wpis = |z: &Zdjecie, usuniete| (z.id.clone(), Wpis { zdjecie: z.clone(), usuniete });
-        Dane {
-            format: format(&s.skasowane),
+        let d = Dane {
+            format: 0,
             zdjecia: s.usuniete.iter().map(|z| wpis(z, true)).chain(s.zdjecia.iter().map(|z| wpis(z, false))).collect(),
             reczne: s.reczne.iter().map(|r| (r.id.clone(), r.clone())).collect(),
             kolory: s.kolory.clone(),
             ustawienia: u,
             skasowane: s.skasowane.clone(),
-        }
+            zamazuj: s.zamazuj,
+            zamazane: s.zamazane.clone(),
+        };
+        Dane { format: format(&d), ..d }
     }
 
     /// Z internetu przyjmujemy tylko dane, które rozumiemy; `id` staje się nazwą pliku na dysku.
     fn sprawdz(self) -> Result<Self, String> {
-        if !(1..=2).contains(&self.format) {
+        if !(1..=3).contains(&self.format) {
             return Err("wspólna mapa jest z nowszej wersji programu – zaktualizuj Geo-mapę".into());
         }
         let ok = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit());
         let zdjecia = self.zdjecia.iter().all(|(id, w)| ok(id) && *id == w.zdjecie.id);
-        if zdjecia && self.skasowane.iter().all(|id| ok(id)) && self.reczne.iter().all(|(id, r)| *id == r.id) {
+        let zamazane = self.zamazane.iter().all(|(id, z)| ok(id) && z.pola.iter().flatten().all(Pole::poprawne));
+        if zdjecia && zamazane && self.skasowane.iter().all(|id| ok(id)) && self.reczne.iter().all(|(id, r)| *id == r.id) {
             Ok(self)
         } else {
             Err("wspólna mapa ma uszkodzone dane".into())
@@ -114,6 +123,8 @@ impl Dane {
         s.reczne = self.reczne.into_values().collect();
         s.kolory = self.kolory;
         s.skasowane = self.skasowane;
+        s.zamazuj = self.zamazuj;
+        s.zamazane = self.zamazane;
     }
 }
 
@@ -167,6 +178,29 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         }
     }
 
+    let mut zamazane = zdalne.zamazane.clone();
+    for (id, n) in &nasze.zamazane {
+        let b = baza.and_then(|b| b.zamazane.get(id)).cloned().unwrap_or_default();
+        let z = zamazane.entry(id.clone()).or_default();
+        // Osobno, bo jedna osoba mogła zmienić ustawienie, gdy u drugiej kończyło się wykrywanie.
+        z.tryb = wybierz(&b.tryb, n.tryb, z.tryb);
+        // Samo wykrywanie nie może zastąpić poprawek człowieka z drugiego komputera.
+        if n.reczne && z.reczne {
+            // Obie osoby coś zaznaczyły: zostają pola obu, a znikają te, które ktoś zdjął.
+            let lista = |z: &Zamazanie| z.pola.clone().unwrap_or_default();
+            let (bylo, nasze, mut pola) = (lista(&b), lista(n), lista(z));
+            pola.retain(|p| nasze.contains(p) || !bylo.contains(p));
+            let nowe: Vec<Pole> = nasze.into_iter().filter(|p| !pola.contains(p) && !bylo.contains(p)).collect();
+            pola.extend(nowe);
+            z.pola = Some(pola);
+        } else if (&n.pola, n.reczne) != (&b.pola, b.reczne) && (n.reczne || !z.reczne) {
+            (z.pola, z.reczne) = (n.pola.clone(), n.reczne);
+        }
+    }
+    zamazane.retain(|id, _| !skasowane.contains(id));
+    // Bez wspólnej wersji ostrożniej: zamazywać, jeśli chciała tego choć jedna osoba.
+    let zamazuj = baza.map_or(nasze.zamazuj || zdalne.zamazuj, |b| wybierz(&b.zamazuj, nasze.zamazuj, zdalne.zamazuj));
+
     let mut kolory = nasze.kolory.clone();
     kolory.extend(zdalne.kolory.clone());
 
@@ -185,7 +219,8 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         adres_strony: pole(|u| &u.adres_strony),
         projekt_firebase: pole(|u| &u.projekt_firebase),
     };
-    Dane { format: format(&skasowane), zdjecia, reczne, kolory, ustawienia, skasowane }
+    let d = Dane { format: 0, zdjecia, reczne, kolory, ustawienia, skasowane, zamazuj, zamazane };
+    Dane { format: format(&d), ..d }
 }
 
 // ---- Wiadro ------------------------------------------------------------------------------------
@@ -785,6 +820,94 @@ mod tests {
     }
 
     #[test]
+    fn zamazywanie_na_dwoch_komputerach() {
+        let t = Proba::nowa("zamazywanie");
+        let (adres, _) = serwer();
+        let (f, a, b) = (t.p("f"), t.p("a"), t.p("b"));
+        foto(&f.join("A/1.png"), 1, 400);
+        foto(&f.join("A/2.png"), 2, 400);
+        skanuj(&f, &a, Zgody::default()).unwrap();
+        let (jeden, dwa) = (id(&a, "A/1.png"), id(&a, "A/2.png"));
+        zmien(&a, |s| s.ustaw(&[jeden.clone(), dwa.clone()], Punkt::poprawny(52.0, 21.0)));
+        let (wa, wb) = (wiadro(&adres), wiadro(&adres));
+        dolacz_do(&a, &wa).unwrap();
+        dolacz_do(&b, &wb).unwrap();
+        let na_stronie = |m: &Path| {
+            let mut v: Vec<String> =
+                fs::read_dir(m.join("strona/zdjecia")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        let mut zwykle = vec![format!("{jeden}.jpg"), format!("{dwa}.jpg")];
+        zwykle.sort();
+        assert_eq!(na_stronie(&b), zwykle);
+
+        // Włączone u jednej osoby: u drugiej zdjęcia znikają ze strony, dopóki nie są sprawdzone.
+        let pole = |x| vec![Pole { x, y: 0, w: 3000, h: 3000 }];
+        zmien(&a, |s| s.zamazuj = true);
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        assert!(na_stronie(&b).is_empty());
+        assert_eq!(wa.dane().unwrap().1.unwrap().format, 3);
+
+        // Człowiek poprawia, a na drugim komputerze kończy się wykrywanie: poprawka zostaje, kto by nie był pierwszy.
+        let popraw = |m: &Path, id: &str, dodaj: Vec<Pole>, usun: Vec<Pole>| {
+            zmien(m, |s| {
+                s.popraw_zamazanie(id, stan::Poprawka { dodaj, usun, ..Default::default() });
+            })
+        };
+        popraw(&a, &jeden, pole(100), vec![]);
+        zmien(&a, |s| s.wykryte(&dwa, vec![]));
+        zmien(&b, |s| s.wykryte(&jeden, pole(5000)));
+        popraw(&b, &dwa, pole(200), vec![]);
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        synchronizuj(&a, &wa).unwrap();
+        for m in [&a, &b] {
+            let s = stan::wczytaj(m).unwrap();
+            assert_eq!((s.pola(&jeden), s.pola(&dwa)), (Some(&pole(100)[..]), Some(&pole(200)[..])), "{}", m.display());
+            strona::buduj(m, &s).unwrap();
+            let mut nazwy = vec![format!("{}.jpg", s.obraz(&jeden).unwrap()), format!("{}.jpg", s.obraz(&dwa).unwrap())];
+            nazwy.sort();
+            assert_eq!(na_stronie(m), nazwy); // zwykłych kopii już nie ma
+            let js = fs::read_to_string(m.join("strona/dane.js")).unwrap();
+            assert!(js.contains(&s.obraz(&jeden).unwrap()) && !js.contains("pola") && !js.contains("tryb"));
+            assert!(!fs::read_to_string(m.join("strona/mapa.kml")).unwrap().contains(&format!("{jeden}.jpg")));
+        }
+
+        // Ustawienie z jednego komputera i pola z drugiego, zmienione jednocześnie: zostaje jedno i drugie.
+        zmien(&a, |s| {
+            s.popraw_zamazanie(&jeden, stan::Poprawka { tryb: Some(stan::Tryb::Tak), ..Default::default() });
+        });
+        popraw(&b, &jeden, pole(300), pole(100));
+        synchronizuj(&b, &wb).unwrap();
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        for m in [&a, &b] {
+            let z = &stan::wczytaj(m).unwrap().zamazane[&jeden];
+            assert_eq!((z.tryb, z.pola.as_deref()), (stan::Tryb::Tak, Some(&pole(300)[..])));
+        }
+
+        // Obie osoby zaznaczyły coś naraz: zostaje jedno i drugie, bo inaczej czyjaś twarz trafiłaby na stronę.
+        popraw(&a, &jeden, pole(400), vec![]);
+        popraw(&b, &jeden, pole(500), pole(300));
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        synchronizuj(&a, &wa).unwrap();
+        for m in [&a, &b] {
+            assert_eq!(stan::wczytaj(m).unwrap().pola(&jeden).unwrap(), [pole(400), pole(500)].concat());
+        }
+
+        // Usunięte na zawsze: znika też zamazana kopia i jej opis.
+        zmien(&a, |s| s.usun(std::slice::from_ref(&jeden), true));
+        zmien(&a, |s| s.skasuj(std::slice::from_ref(&jeden)));
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        assert!(!stan::wczytaj(&b).unwrap().zamazane.contains_key(&jeden));
+        assert_eq!(fs::read_dir(crate::zamaz::folder(&b, "zdjecia")).unwrap().count(), 1);
+    }
+
+    #[test]
     fn zapisy_w_tym_samym_czasie_nie_gina() {
         let t = Proba::nowa("razem");
         let (adres, _) = serwer();
@@ -857,7 +980,7 @@ mod tests {
         };
         assert!(d("ab12").sprawdz().is_ok());
         assert!(d("../../x").sprawdz().is_err() && d("").sprawdz().is_err());
-        assert!(Dane { format: 3, ..d("ab") }.sprawdz().is_err());
+        assert!(Dane { format: 4, ..d("ab") }.sprawdz().is_err());
         assert!(Dane { skasowane: ["../x".into()].into(), ..d("ab") }.sprawdz().is_err());
     }
 }
