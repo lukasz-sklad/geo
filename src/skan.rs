@@ -62,7 +62,12 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
     // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe. Pierwsze, żeby nie zasłoniły zdjęcia z mapy.
     let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
-    let tutejsze = if wspolna { z_tego_komputera(&s) } else { s.usuniete.iter().chain(&s.zdjecia).cloned().collect() };
+    let mut tutejsze: Vec<Zdjecie> = if wspolna { z_tego_komputera(&s) } else { s.usuniete.iter().chain(&s.zdjecia).cloned().collect() };
+    // Do v2027.5 zdjęcia leżące wprost w wybranym folderze były zapisane bez jego nazwy.
+    for z in tutejsze.iter_mut().filter(|z| !z.sciezka.contains('/')) {
+        z.sciezka = sciezka_wzgledna(&zrodlo, &zrodlo.join(&z.sciezka))?;
+        (z.kategoria, z.podkategoria) = kategorie(&z.sciezka);
+    }
     let znane: HashMap<&str, &Zdjecie> = tutejsze.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
     let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
 
@@ -384,6 +389,15 @@ mod tests {
         let zrodlo = f.canonicalize().unwrap();
         assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && jest_plik(&zrodlo, "Parki/2.jpg"));
         assert!(!jest_plik(&zrodlo, "lukasz/2.jpg") && !jest_plik(&zrodlo, "inny/1.jpg"));
+
+        // Wpis sprzed v2027.6 dostaje folder także wtedy, gdy pliku nie da się już odczytać.
+        let mut s = stan::wczytaj(&mapa).unwrap();
+        let z = s.zdjecia.iter_mut().find(|z| z.kategoria == "lukasz").unwrap();
+        (z.sciezka, z.kategoria) = ("1.jpg".into(), "Bez kategorii".into());
+        stan::zapisz(&mapa, &s).unwrap();
+        fs::write(f.join("1.jpg"), "uszkodzone").unwrap();
+        skanuj(&f, &mapa).unwrap();
+        assert_eq!(grupy(), ["Parki/ Parki/2.jpg", "lukasz/ lukasz/1.jpg"]);
         fs::remove_dir_all(&t).unwrap();
     }
 
