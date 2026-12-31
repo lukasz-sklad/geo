@@ -124,9 +124,16 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         lista.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
         s.zdjecia = lista;
         let stary = s.zrodlo.as_ref().filter(|z| **z != zrodlo).and_then(|z| z.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let (wprost, z_podfolderu) = o_nazwie_folderu(&zrodlo, &pliki);
         if let (Some(stary), Some(nowy)) = (stary, &nazwa_folderu) {
-            s.zmien_folder(&stary, nowy);
+            s.zmien_folder(&stary, nowy, &z_podfolderu);
         }
+        if !to_samo_zrodlo {
+            s.z_podfolderu.clear();
+        }
+        // Dawne ścieżki zostają, bo opis czeka także na zdjęcie, którego chwilowo nie ma w folderze.
+        s.z_podfolderu.retain(|p| !wprost.contains(p));
+        s.z_podfolderu.extend(z_podfolderu);
     }
     if pominiete > 0 {
         println!("Pominięte, bo wcześniej usunięte z mapy: {pominiete}");
@@ -199,6 +206,16 @@ fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
     let to_samo = |f: &&OsStr| p.iter().count() == 2 && p.starts_with(f) && p.file_name().is_some_and(|n| zrodlo.join(n).exists());
     let folder = zrodlo.file_name().filter(|f| p.iter().count() == 1 || to_samo(f));
     Ok(folder.into_iter().chain(p).map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+/// Ścieżki `folder/plik`: plików leżących wprost w folderze i plików z podfolderu o tej samej nazwie.
+fn o_nazwie_folderu(zrodlo: &Path, pliki: &[PathBuf]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let folder = zrodlo.file_name().unwrap_or_default();
+    let sciezki = pliki.iter().filter_map(|p| Some((p.strip_prefix(zrodlo).ok()?, sciezka_wzgledna(zrodlo, p).ok()?)));
+    let swoje = sciezki.filter(|(_, s)| s.split('/').count() == 2 && Path::new(s).starts_with(folder));
+    let (wprost, z_podfolderu): (Vec<_>, Vec<_>) = swoje.partition(|(p, _)| p.iter().count() == 1);
+    let same = |v: Vec<(&Path, String)>| v.into_iter().map(|(_, s)| s).collect();
+    (same(wprost), same(z_podfolderu))
 }
 
 /// Czy plik o ścieżce z `sciezka_wzgledna` nadal jest w folderze.
@@ -502,6 +519,23 @@ mod tests {
             let s = stan::wczytaj(&mapa).unwrap();
             assert_ne!(s.zdjecia[0].id, id);
             assert_eq!((s.zdjecia[0].sciezka.as_str(), s.nazwa(&s.zdjecia[0])), ("nowy/a.jpg", "Ławka"));
+            fs::remove_dir_all(&t).unwrap();
+        }
+        // Plik z prawdziwego podfolderu o nazwie wybranego to inne zdjęcie, choć ścieżka i czas wyglądają tak samo.
+        for (stare, nowe) in [("stary/a.jpg", "nowy/a.jpg"), ("stary/a.jpg", "a.jpg"), ("a.jpg", "nowy/a.jpg")] {
+            let (f, g, mapa) = (t.join("stary"), t.join("nowy"), t.join("mapa"));
+            zdjecie(&f.join(stare), 10);
+            skanuj(&f, &mapa).unwrap();
+            let mut s = stan::wczytaj(&mapa).unwrap();
+            assert_eq!(s.zdjecia[0].sciezka, "stary/a.jpg");
+            let id = s.zdjecia[0].id.clone();
+            s.opisz(&id, "Ławka", "");
+            stan::zapisz(&mapa, &s).unwrap();
+            zdjecie(&g.join(nowe), 200);
+            super::skanuj(&g, &mapa, Zgody { nowe_zrodlo: true, ..Default::default() }).unwrap();
+            let s = stan::wczytaj(&mapa).unwrap();
+            assert_eq!((s.zdjecia[0].sciezka.as_str(), s.nazwa(&s.zdjecia[0])), ("nowy/a.jpg", "a.jpg"));
+            assert_eq!((s.reczne[0].id.as_str(), s.reczne[0].nazwa.as_str()), (id.as_str(), "Ławka"));
             fs::remove_dir_all(&t).unwrap();
         }
     }

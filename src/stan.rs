@@ -101,6 +101,10 @@ pub struct Stan {
     /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
     #[serde(default)]
     pub tutaj: BTreeMap<String, Lokalny>,
+    /// Mapa z jednego komputera: ścieżki `folder/plik` z prawdziwego podfolderu o nazwie wybranego folderu.
+    /// Tak samo wyglądają ścieżki plików leżących wprost, a tylko te wolno przepisać po zmianie nazwy folderu.
+    #[serde(default)]
+    pub z_podfolderu: BTreeSet<String>,
 }
 
 impl Stan {
@@ -199,11 +203,15 @@ impl Stan {
         self.tutaj = tutaj.map(|(p, l)| (if bez(&p) { format!("{folder}/{p}") } else { p }, l)).collect();
     }
 
-    /// Po przeniesieniu zdjęć do folderu o innej nazwie. Prawdziwy podfolder o starej nazwie zostaje bez zmian.
-    pub fn zmien_folder(&mut self, stary: &str, nowy: &str) {
+    /// Po przeniesieniu zdjęć do folderu o innej nazwie. Dotyczy tylko plików leżących wprost w folderze:
+    /// `z_podfolderu` ma jeszcze ścieżki ze starego, a `nowe_z_podfolderu` z nowego.
+    pub fn zmien_folder(&mut self, stary: &str, nowy: &str, nowe_z_podfolderu: &BTreeSet<String>) {
         for r in &mut self.reczne {
             let Some(plik) = r.sciezka.strip_prefix(stary).and_then(|p| p.strip_prefix('/')).filter(|p| !p.contains('/')) else { continue };
             let sciezka = format!("{nowy}/{plik}");
+            if self.z_podfolderu.contains(&r.sciezka) || nowe_z_podfolderu.contains(&sciezka) {
+                continue;
+            }
             let jest = |x: &Zdjecie| x.id == r.id || x.sciezka == r.sciezka;
             if !self.zdjecia.iter().any(jest) && self.zdjecia.iter().any(|x| x.sciezka == sciezka && x.czas.is_some() && x.czas == r.czas) {
                 r.sciezka = sciezka;
@@ -468,7 +476,7 @@ mod tests {
         };
         let po = |zdjecia: Vec<Zdjecie>| {
             let mut s = Stan { zdjecia, reczne: vec![opis("1")], ..Default::default() };
-            s.zmien_folder("stary", "nowy");
+            s.zmien_folder("stary", "nowy", &BTreeSet::new());
             s.reczne[0].sciezka.clone()
         };
         assert_eq!(po(vec![z("2", "nowy/a.jpg", "t")]), "nowy/a.jpg");
