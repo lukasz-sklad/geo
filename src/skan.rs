@@ -63,7 +63,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
     // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe. Pierwsze, żeby nie zasłoniły zdjęcia z mapy.
     let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
-    let nazwa_folderu = zrodlo.file_name().filter(|_| to_samo_zrodlo).map(|n| n.to_string_lossy().into_owned());
+    let nazwa_folderu = zrodlo.file_name().filter(|_| to_samo_zrodlo || !wspolna).map(|n| n.to_string_lossy().into_owned());
     if let Some(n) = &nazwa_folderu {
         s.dopisz_folder(n, wspolna);
     }
@@ -123,6 +123,10 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         lista.retain(|z| !s.skasowane.contains(&z.id) && !s.usuniete.iter().any(|u| u.id == z.id));
         lista.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
         s.zdjecia = lista;
+        let stary = s.zrodlo.as_ref().filter(|z| **z != zrodlo).and_then(|z| z.file_name()).map(|n| n.to_string_lossy().into_owned());
+        if let (Some(stary), Some(nowy)) = (stary, &nazwa_folderu) {
+            s.zmien_folder(&stary, nowy);
+        }
     }
     if pominiete > 0 {
         println!("Pominięte, bo wcześniej usunięte z mapy: {pominiete}");
@@ -464,6 +468,42 @@ mod tests {
         skanuj(&f, &mapa).unwrap();
         assert!(super::WERSJE.iter().all(|(w, ..)| !super::obraz(&mapa, &id, w).exists()));
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn opisy_po_przeniesieniu_folderu_i_ponownym_eksporcie() {
+        let t = std::env::temp_dir().join(format!("geo-mapa-przeniesienie-{}", std::process::id()));
+        // JPEG z samą datą wykonania w EXIF.
+        let zdjecie = |p: &Path, kolor: u8| {
+            obrazek(p, kolor);
+            let mut tiff = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+            tiff.extend(b"\x01\0\x03\x90\x02\0\x14\0\0\0\x2c\0\0\0\0\0\0\x002026:05:01 10:00:00\0");
+            let mut nowy = b"\xff\xd8\xff\xe1".to_vec();
+            nowy.extend((tiff.len() as u16 + 8).to_be_bytes());
+            nowy.extend(b"Exif\0\0");
+            nowy.extend(tiff);
+            nowy.extend(&fs::read(p).unwrap()[2..]);
+            fs::write(p, nowy).unwrap();
+        };
+        for sprzed_v6 in [true, false] {
+            let (f, g, mapa) = (t.join("stary"), t.join("nowy"), t.join("mapa"));
+            zdjecie(&f.join("a.jpg"), 10);
+            skanuj(&f, &mapa).unwrap();
+            let mut s = stan::wczytaj(&mapa).unwrap();
+            assert!(s.zdjecia[0].czas.is_some());
+            if sprzed_v6 {
+                (s.zdjecia[0].sciezka, s.zdjecia[0].kategoria) = ("a.jpg".into(), "Bez kategorii".into());
+            }
+            let id = s.zdjecia[0].id.clone();
+            s.opisz(&id, "Ławka", "");
+            stan::zapisz(&mapa, &s).unwrap();
+            zdjecie(&g.join("a.jpg"), 200);
+            super::skanuj(&g, &mapa, Zgody { nowe_zrodlo: true, ..Default::default() }).unwrap();
+            let s = stan::wczytaj(&mapa).unwrap();
+            assert_ne!(s.zdjecia[0].id, id);
+            assert_eq!((s.zdjecia[0].sciezka.as_str(), s.nazwa(&s.zdjecia[0])), ("nowy/a.jpg", "Ławka"));
+            fs::remove_dir_all(&t).unwrap();
+        }
     }
 
     #[test]

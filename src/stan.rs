@@ -199,6 +199,18 @@ impl Stan {
         self.tutaj = tutaj.map(|(p, l)| (if bez(&p) { format!("{folder}/{p}") } else { p }, l)).collect();
     }
 
+    /// Po przeniesieniu zdjęć do folderu o innej nazwie. Prawdziwy podfolder o starej nazwie zostaje bez zmian.
+    pub fn zmien_folder(&mut self, stary: &str, nowy: &str) {
+        for r in &mut self.reczne {
+            let Some(plik) = r.sciezka.strip_prefix(stary).and_then(|p| p.strip_prefix('/')).filter(|p| !p.contains('/')) else { continue };
+            let sciezka = format!("{nowy}/{plik}");
+            let jest = |x: &Zdjecie| x.id == r.id || x.sciezka == r.sciezka;
+            if !self.zdjecia.iter().any(jest) && self.zdjecia.iter().any(|x| x.sciezka == sciezka && x.czas.is_some() && x.czas == r.czas) {
+                r.sciezka = sciezka;
+            }
+        }
+    }
+
     /// Wspólna mapa: skan dokłada zdjęcia z folderu tego komputera i niczego nie usuwa. Zwraca liczbę nowych i pominiętych.
     pub fn doloz(&mut self, zrodlo: &Path, lista: Vec<Zdjecie>) -> (usize, usize) {
         let (mut nowe, mut pominiete) = (0, 0);
@@ -442,6 +454,26 @@ mod tests {
             assert_eq!(sciezki, ["lukasz/a.jpg", "lukasz/lukasz/a.jpg", "lukasz/b.jpg"]);
             assert_eq!((s.tutaj.len(), s.reczne[0].sciezka.as_str()), (3, "lukasz/lukasz/a.jpg"));
         }
+    }
+
+    #[test]
+    fn zmiana_nazwy_folderu_nie_rusza_podfolderu() {
+        let opis = |id: &str| Reczna {
+            id: id.into(),
+            sciezka: "stary/a.jpg".into(),
+            czas: Some("t".into()),
+            punkt: None,
+            nazwa: "x".into(),
+            tekst: String::new(),
+        };
+        let po = |zdjecia: Vec<Zdjecie>| {
+            let mut s = Stan { zdjecia, reczne: vec![opis("1")], ..Default::default() };
+            s.zmien_folder("stary", "nowy");
+            s.reczne[0].sciezka.clone()
+        };
+        assert_eq!(po(vec![z("2", "nowy/a.jpg", "t")]), "nowy/a.jpg");
+        assert_eq!(po(vec![z("2", "nowy/a.jpg", "inny")]), "stary/a.jpg");
+        assert_eq!(po(vec![z("2", "nowy/a.jpg", "t"), z("3", "stary/a.jpg", "t")]), "stary/a.jpg");
     }
 
     #[test]
