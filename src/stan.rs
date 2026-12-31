@@ -1,12 +1,12 @@
 //! Pliki folderu mapy: `stan.json` (zdjęcia, pozycje, kolory) i `ustawienia.json` (edytuje użytkownik).
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::skan::jest_plik;
+use crate::skan::{jest_plik, kategorie};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Punkt {
@@ -95,9 +95,16 @@ pub struct Stan {
     /// Usunięte przyciskiem w edytorze; kolejny skan ich nie przywraca.
     #[serde(default)]
     pub usuniete: Vec<Zdjecie>,
+    /// Usunięte na zawsze. Zostaje samo `id`, żeby zdjęcie nie wróciło z folderu ani z drugiego komputera.
+    #[serde(default)]
+    pub skasowane: BTreeSet<String>,
     /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
     #[serde(default)]
     pub tutaj: BTreeMap<String, Lokalny>,
+    /// Mapa z jednego komputera: `id` zdjęć z prawdziwego podfolderu o nazwie wybranego folderu. Ich ścieżka wygląda
+    /// jak ścieżka pliku leżącego wprost, a tylko takie wolno przepisać po zmianie nazwy folderu.
+    #[serde(default)]
+    pub z_podfolderu: BTreeSet<String>,
 }
 
 impl Stan {
@@ -149,6 +156,14 @@ impl Stan {
         self.zdjecia.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
     }
 
+    /// Usuwa na zawsze zdjęcia z kosza, razem z opisem i pozycją. Pliki z `obrazy` kasuje wołający.
+    pub fn skasuj(&mut self, ids: &[String]) {
+        let (kosz, zostaja): (Vec<_>, Vec<_>) = std::mem::take(&mut self.usuniete).into_iter().partition(|z| ids.contains(&z.id));
+        self.usuniete = zostaja;
+        self.skasowane.extend(kosz.into_iter().map(|z| z.id));
+        self.reczne.retain(|r| !self.skasowane.contains(&r.id));
+    }
+
     /// Pary, które wyglądają na to samo zdjęcie w innym rozmiarze lub jakości. Tylko podpowiedź dla człowieka.
     pub fn powtorki(&self) -> Vec<[&str; 2]> {
         let z: Vec<_> = self.zdjecia.iter().filter_map(|z| Some((z, z.odcisk?))).collect();
@@ -160,6 +175,48 @@ impl Stan {
         pary
     }
 
+    /// Do v2027.5 zdjęcia leżące wprost w wybranym folderze były zapisane bez jego nazwy. Razem z opisami, bo te po
+    /// ponownym eksporcie rozpoznaje się po ścieżce. We wspólnej mapie tylko zdjęcia z folderu tego komputera.
+    pub fn dopisz_folder(&mut self, folder: &str, wspolna: bool) {
+        let mapa = self.zdjecia.iter().chain(&self.usuniete).filter(|_| !wspolna).map(|z| &z.sciezka);
+        let wprost: HashSet<String> = mapa.chain(self.tutaj.keys()).filter(|p| !p.contains('/')).cloned().collect();
+        // Plik z podfolderu o tej samej nazwie też dostaje folder, żeby dwa zdjęcia nie miały jednej ścieżki.
+        let bez =
+            |p: &str| wprost.contains(p) || p.strip_prefix(folder).and_then(|p| p.strip_prefix('/')).is_some_and(|p| wprost.contains(p));
+        let nasze: HashSet<String> = self.tutaj.iter().filter(|(p, _)| bez(p)).map(|(_, l)| l.id.clone()).collect();
+        let zmien = |id: &str, sciezka: &mut String| {
+            let tak = bez(sciezka) && (!wspolna || nasze.contains(id));
+            if tak {
+                *sciezka = format!("{folder}/{sciezka}");
+            }
+            tak
+        };
+        for z in self.zdjecia.iter_mut().chain(&mut self.usuniete) {
+            if zmien(&z.id, &mut z.sciezka) {
+                (z.kategoria, z.podkategoria) = kategorie(&z.sciezka);
+            }
+        }
+        for r in &mut self.reczne {
+            zmien(&r.id, &mut r.sciezka);
+        }
+        let tutaj = std::mem::take(&mut self.tutaj).into_iter();
+        self.tutaj = tutaj.map(|(p, l)| (if bez(&p) { format!("{folder}/{p}") } else { p }, l)).collect();
+    }
+
+    /// Po przeniesieniu zdjęć do folderu o innej nazwie. Dotyczy tylko plików leżących wprost w folderze:
+    /// `z_podfolderu` ma jeszcze zdjęcia ze starego, a `nowe_z_podfolderu` z nowego.
+    pub fn zmien_folder(&mut self, stary: &str, nowy: &str, nowe_z_podfolderu: &BTreeSet<String>) {
+        for r in &mut self.reczne {
+            let Some(plik) = r.sciezka.strip_prefix(stary).and_then(|p| p.strip_prefix('/')).filter(|p| !p.contains('/')) else { continue };
+            let sciezka = format!("{nowy}/{plik}");
+            let jest = |x: &Zdjecie| x.id == r.id || x.sciezka == r.sciezka;
+            let nowe = |x: &Zdjecie| x.sciezka == sciezka && x.czas.is_some() && x.czas == r.czas && !nowe_z_podfolderu.contains(&x.id);
+            if !self.z_podfolderu.contains(&r.id) && !self.zdjecia.iter().any(jest) && self.zdjecia.iter().any(nowe) {
+                r.sciezka = sciezka;
+            }
+        }
+    }
+
     /// Wspólna mapa: skan dokłada zdjęcia z folderu tego komputera i niczego nie usuwa. Zwraca liczbę nowych i pominiętych.
     pub fn doloz(&mut self, zrodlo: &Path, lista: Vec<Zdjecie>) -> (usize, usize) {
         let (mut nowe, mut pominiete) = (0, 0);
@@ -167,7 +224,7 @@ impl Stan {
         let tutaj = lista.iter().map(Lokalny::wpis).collect();
         let w_folderze: HashSet<String> = lista.iter().map(|z| z.id.clone()).collect();
         for z in lista {
-            if self.usuniete.iter().any(|x| x.id == z.id) {
+            if self.skasowane.contains(&z.id) || self.usuniete.iter().any(|x| x.id == z.id) {
                 pominiete += 1;
             } else if let Some(x) = self.zdjecia.iter_mut().find(|x| x.id == z.id) {
                 x.odcisk = x.odcisk.or(z.odcisk);
@@ -368,6 +425,61 @@ mod tests {
         // Zdjęcie, które ma już folder, zostaje w nim.
         s.doloz(Path::new("/drugi"), vec![z("1", "drugi/a.jpg", "t")]);
         assert_eq!(s.zdjecia[0].sciezka, "lukasz/a.jpg");
+    }
+
+    #[test]
+    fn dopisany_folder_i_ponowny_eksport_naraz() {
+        for wspolna in [false, true] {
+            let mut s = Stan { zdjecia: vec![z("1", "a.jpg", "t"), z("2", "b.jpg", "t2")], ..Default::default() };
+            s.zrodlo = Some("/lukasz".into());
+            s.tutaj = [Lokalny::wpis(&s.zdjecia[0])].into();
+            s.opisz("1", "Ławka", "");
+            s.opisz("2", "Cudza", "");
+            s.dopisz_folder("lukasz", wspolna);
+            // We wspólnej mapie zdjęcie z innego komputera zostaje bez zmian.
+            let sciezki: Vec<_> = s.zdjecia.iter().chain(&s.usuniete).map(|z| z.sciezka.as_str()).collect();
+            assert_eq!(sciezki, ["lukasz/a.jpg", if wspolna { "b.jpg" } else { "lukasz/b.jpg" }]);
+            assert_eq!((s.zdjecia[0].kategoria.as_str(), s.tutaj.contains_key("lukasz/a.jpg")), ("lukasz", true));
+            // Nowy eksport tego samego pliku zastępuje stary i przejmuje opis.
+            let nowy = z("3", "lukasz/a.jpg", "t");
+            s.doloz(Path::new("/lukasz"), vec![nowy.clone()]);
+            s.odswiez_reczne();
+            assert_eq!((s.nazwa(&nowy), s.zdjecia.len(), s.usuniete[0].id.as_str()), ("Ławka", 2, "1"));
+        }
+    }
+
+    #[test]
+    fn dopisany_folder_nie_laczy_dwoch_zdjec() {
+        let mut s =
+            Stan { zdjecia: vec![z("1", "a.jpg", "t"), z("2", "lukasz/a.jpg", "t"), z("3", "lukasz/b.jpg", "t")], ..Default::default() };
+        s.tutaj = s.zdjecia.iter().map(Lokalny::wpis).collect();
+        s.opisz("2", "Druga", "");
+        for _ in 0..2 {
+            s.dopisz_folder("lukasz", false);
+            let sciezki: Vec<_> = s.zdjecia.iter().map(|z| z.sciezka.as_str()).collect();
+            assert_eq!(sciezki, ["lukasz/a.jpg", "lukasz/lukasz/a.jpg", "lukasz/b.jpg"]);
+            assert_eq!((s.tutaj.len(), s.reczne[0].sciezka.as_str()), (3, "lukasz/lukasz/a.jpg"));
+        }
+    }
+
+    #[test]
+    fn zmiana_nazwy_folderu_nie_rusza_podfolderu() {
+        let opis = |id: &str| Reczna {
+            id: id.into(),
+            sciezka: "stary/a.jpg".into(),
+            czas: Some("t".into()),
+            punkt: None,
+            nazwa: "x".into(),
+            tekst: String::new(),
+        };
+        let po = |zdjecia: Vec<Zdjecie>| {
+            let mut s = Stan { zdjecia, reczne: vec![opis("1")], ..Default::default() };
+            s.zmien_folder("stary", "nowy", &BTreeSet::new());
+            s.reczne[0].sciezka.clone()
+        };
+        assert_eq!(po(vec![z("2", "nowy/a.jpg", "t")]), "nowy/a.jpg");
+        assert_eq!(po(vec![z("2", "nowy/a.jpg", "inny")]), "stary/a.jpg");
+        assert_eq!(po(vec![z("2", "nowy/a.jpg", "t"), z("3", "stary/a.jpg", "t")]), "stary/a.jpg");
     }
 
     #[test]

@@ -65,6 +65,9 @@ do mapy. Bez pliku program używa `gcloud auth login`. Pliku nie wolno udostępn
 i co 20 sekund. Ten sam plik dodany przez dwie osoby trafia na mapę raz, podobne zdjęcia pokazuje „Możliwe powtórki”.
 Gdy obie osoby zmienią to samo pole tego samego zdjęcia, zostaje późniejsza zmiana. Zniknięcie pliku z dysku niczego
 nie usuwa ze wspólnej mapy, robi to dopiero „Usuń zdjęcie z mapy” albo kosz przy folderze i można to cofnąć w „Usunięte”.
+„Usuń na zawsze” kasuje zdjęcie z kosza razem z opisem i wszystkimi wersjami kopii w wiadrze. Google może je jeszcze
+trzymać przez czas ustawiony w wiadrze jako „soft delete” (domyślnie 7 dni), a dawny spis z opisem zostaje w historii
+zmian `mapa.json`. Na mapie zostaje tylko skrót zdjęcia, żeby nie wróciło przy dodaniu folderu. Od tej chwili wszyscy potrzebują v2027.7 lub nowszej: starsza poprosi o aktualizację.
 
 ## Strona w internecie
 
