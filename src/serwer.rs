@@ -296,7 +296,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                     return tekst(409, "Zdjęcia zmieniły się od otwarcia edytora");
                 }
                 let pola = s.zamazane.get(&id).and_then(|z| z.pola.as_ref());
-                if pola.map_or(0, Vec::len) + p.dodaj.len() > 300 {
+                if p.za_duzo(pola.map_or(0, Vec::len)) {
                     return tekst(400, "Za dużo zaznaczonych miejsc na jednym zdjęciu");
                 }
                 // Przed blokadą, bo trwa.

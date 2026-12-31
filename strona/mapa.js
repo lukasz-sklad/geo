@@ -502,7 +502,7 @@ async function wyslijStrone() {
   $("wyslij").disabled = true;
   $("wysylka-stan").textContent = "Przygotowuję stronę…";
   let napis = "Nic nie wysłano.";
-  try {
+  const wszystkoZapisane = async () => {
     await kolejkaOpisow;
     await zapisaneZamazania();
     if (D.zdjecia.some((z) => z.szkic)) throw new Error("najpierw zapisz opis zdjęcia, który się nie zapisał");
@@ -511,9 +511,13 @@ async function wyslijStrone() {
       bladZamazania = ""; // następne kliknięcie wysyła mimo to
       throw new Error(`${blad}. Sprawdź to zdjęcie`);
     }
+  };
+  try {
+    await wszystkoZapisane();
     const { ile, adres, znak } = await zapytaj("api/przygotuj", {});
     const pytanie = ile ? `Zdjęć: ${ile}. Każdy zobaczy je pod ${adres}. Wysłać?` : `Na mapie nie ma zdjęć. Wysłać pustą stronę pod ${adres}?`;
     if (confirm(pytanie)) {
+      await wszystkoZapisane(); // ramka dodana w trakcie przygotowania: serwer musi o niej wiedzieć, żeby zapytać jeszcze raz
       await zapytaj("api/wyslij", { znak });
       napis = "";
       napisSerwera = undefined;

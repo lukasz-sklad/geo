@@ -71,7 +71,7 @@ fn zamazane_kopie(mapa: &Path, s: &Stan) -> Result<(), String> {
         .collect();
     let nazwy: HashSet<&str> = kopie.iter().map(|k| k.1.as_str()).collect();
     for (w, ..) in WERSJE {
-        for f in fs::read_dir(zamaz::folder(mapa, w)).into_iter().flatten().flatten() {
+        for f in pliki(&zamaz::folder(mapa, w))? {
             let nazwa = f.file_name().to_string_lossy().into_owned();
             if nazwa.strip_suffix(".jpg").is_some_and(|n| !nazwy.contains(n)) {
                 fs::remove_file(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
@@ -81,13 +81,22 @@ fn zamazane_kopie(mapa: &Path, s: &Stan) -> Result<(), String> {
     kopie.par_iter().try_for_each(|(id, nazwa, pola)| zamaz::przygotuj_kopie(mapa, id, nazwa, pola))
 }
 
+/// Pliki folderu, którego może jeszcze nie być. Inny błąd nie może ukryć, że kopie zostały.
+fn pliki(folder: &Path) -> Result<Vec<fs::DirEntry>, String> {
+    let blad = |e| format!("{}: {e}", folder.display());
+    match fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r.map_err(blad)?.map(|f| f.map_err(blad)).collect(),
+    }
+}
+
 /// Kasuje ze strony i z zamazanych kopie zdjęć usuniętych na zawsze, gdy budowanie strony nie doszło do końca.
 pub fn usun_kopie(mapa: &Path, skasowane: &BTreeSet<String>) -> Result<(), String> {
     if skasowane.is_empty() {
         return Ok(());
     }
     for folder in WERSJE.iter().flat_map(|(w, ..)| [zamaz::folder(mapa, w), mapa.join("strona").join(w)]) {
-        for f in fs::read_dir(folder).into_iter().flatten().flatten() {
+        for f in pliki(&folder)? {
             let nazwa = f.file_name().to_string_lossy().into_owned();
             if nazwa.split(['-', '.']).next().is_some_and(|id| skasowane.contains(id)) {
                 fs::remove_file(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
@@ -215,7 +224,7 @@ fn kml(lista: &[(&Zdjecie, Punkt)], u: &Ustawienia, s: &Stan) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv, dane_js, pole, xml};
+    use super::{csv, dane_js, pole, usun_kopie, xml};
     use crate::stan::{Stan, Ustawienia};
 
     #[test]
@@ -234,6 +243,17 @@ mod tests {
             t.lines().nth(1).unwrap(),
             "\"1.jpg\";\"\";\"Ławki\";\"\";52,100000;21,250000;\"2022-12-09 13:49:59\";\"https://geo-test.web.app/zdjecia/ab.jpg\""
         );
+    }
+
+    #[test]
+    fn blad_kasowania_kopii_nie_ginie() {
+        let mapa = std::env::temp_dir().join(format!("geo-mapa-kopie-{}", std::process::id()));
+        std::fs::create_dir_all(mapa.join("obrazy/zamazane")).unwrap();
+        let id = ["ab".to_string()].into();
+        assert!(usun_kopie(&mapa, &id).is_ok()); // folderów jeszcze nie ma
+        std::fs::write(mapa.join("obrazy/zamazane/zdjecia"), "").unwrap(); // tego nie da się przejrzeć
+        assert!(usun_kopie(&mapa, &id).is_err());
+        std::fs::remove_dir_all(&mapa).unwrap();
     }
 
     #[test]

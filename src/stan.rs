@@ -103,6 +103,11 @@ impl Poprawka {
     pub fn zmienia_pola(&self) -> bool {
         self.szukaj || !self.dodaj.is_empty() || !self.usun.is_empty()
     }
+
+    /// Limit dotyczy tylko dodawania: po scaleniu zmian dwóch osób pól może być więcej i trzeba móc je zdjąć.
+    pub fn za_duzo(&self, jest: usize) -> bool {
+        !self.dodaj.is_empty() && jest + self.dodaj.len() > 300
+    }
 }
 
 /// Plik z folderu na tym komputerze (wspólna mapa ma też zdjęcia, których tu nie ma).
@@ -615,6 +620,8 @@ mod tests {
         let pole = |x| Pole { x, y: 0, w: 100, h: 100 };
         let dodaj = |x| Poprawka { dodaj: vec![pole(x)], ..Default::default() };
         let mut s = Stan { zdjecia: vec![z("a1", "a.jpg", "t"), z("a2", "b.jpg", "t")], zamazuj: true, ..Default::default() };
+        assert!(dodaj(1).za_duzo(300) && !dodaj(1).za_duzo(299));
+        assert!(!Poprawka { usun: vec![pole(1)], tryb: Some(Tryb::Nie), ..Default::default() }.za_duzo(400));
         // Program skończył szukać, gdy okno było już otwarte bez ramek.
         s.wykryte("a1", vec![pole(1000), pole(2000)]);
         assert_eq!(s.popraw_zamazanie("a1", dodaj(5000)), 0);
