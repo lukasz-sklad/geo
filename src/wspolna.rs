@@ -60,6 +60,9 @@ struct Polaczenie {
     /// przyjęta z internetu wyglądałaby jak nasza zmiana i zastąpiłaby nowszą.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     w_toku: Option<WToku>,
+    /// Usunięte na zawsze, których kopii na pewno nie ma już w wiadrze.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    posprzatane: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,12 +259,32 @@ impl Wiadro {
         }
     }
 
+    /// Usuwa plik ze wszystkimi wersjami. Zwykłe usunięcie w wiadrze z historią zmian tylko odkłada go do historii.
     fn usun(&self, nazwa: &str) -> Result<(), String> {
-        let adres = format!("{}/storage/v1/b/{}/o/{}", self.adres, self.nazwa, nazwa.replace('/', "%2F"));
-        match self.google.zapytaj("DELETE", &adres, "", &[])? {
-            (200 | 204 | 404, ..) => Ok(()),
-            (kod, ..) => Err(format!("wspólna mapa odpowiedziała błędem {kod} przy usuwaniu {nazwa}")),
+        #[derive(Deserialize)]
+        struct Spis {
+            #[serde(default)]
+            items: Vec<Wersja>,
         }
+        #[derive(Deserialize)]
+        struct Wersja {
+            name: String,
+            generation: String,
+        }
+        let blad = |kod| format!("wspólna mapa odpowiedziała błędem {kod} przy usuwaniu {nazwa}");
+        let (plik, wiadro) = (nazwa.replace('/', "%2F"), format!("{}/storage/v1/b/{}/o", self.adres, self.nazwa));
+        let adres = format!("{wiadro}?versions=true&prefix={plik}&fields=items(name,generation)");
+        let spis: Spis = match self.google.zapytaj("GET", &adres, "", &[])? {
+            (200, _, t) => serde_json::from_slice(&t).map_err(|e| format!("niezrozumiała odpowiedź wspólnej mapy ({e})"))?,
+            (kod, ..) => return Err(blad(kod)),
+        };
+        for w in spis.items.iter().filter(|w| w.name == nazwa) {
+            match self.google.zapytaj("DELETE", &format!("{wiadro}/{plik}?generation={}", w.generation), "", &[])? {
+                (200 | 204 | 404, ..) => {}
+                (kod, ..) => return Err(blad(kod)),
+            }
+        }
+        Ok(())
     }
 
     fn dane(&self) -> Result<(String, Option<Dane>), String> {
@@ -337,15 +360,22 @@ fn dokoncz(mapa: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Kasuje kopie zdjęć usuniętych na zawsze, dopiero gdy spis bez nich jest już w wiadrze. Kopia na dysku znika
-/// ostatnia, więc po przerwaniu następna synchronizacja wie, co zostało.
+/// Kasuje kopie zdjęć usuniętych na zawsze, dopiero gdy spis bez nich jest już w wiadrze. Każdy komputer sprawdza
+/// każde takie zdjęcie raz, więc dokończy też to, co przerwał inny. Kopia na dysku mogła powstać później w skanie.
 fn posprzataj(mapa: &Path, w: &Wiadro) -> Result<(), String> {
-    let skasowane = wczytaj(mapa)?.baza.map(|b| b.skasowane).unwrap_or_default();
-    let zostaly: Vec<&String> = skasowane.iter().filter(|id| WERSJE.iter().any(|(f, ..)| obraz(mapa, id, f).exists())).collect();
+    let p = wczytaj(mapa)?;
+    let skasowane = p.baza.map(|b| b.skasowane).unwrap_or_default();
+    let na_dysku = |id: &str| WERSJE.iter().any(|(f, ..)| obraz(mapa, id, f).exists());
+    let zostaly: Vec<&String> = skasowane.iter().filter(|id| !p.posprzatane.contains(*id) || na_dysku(id)).collect();
+    if zostaly.is_empty() {
+        return Ok(());
+    }
     zostaly.par_iter().try_for_each(|id| {
         WERSJE.iter().try_for_each(|(f, ..)| w.usun(&format!("{f}/{id}.jpg")))?;
         crate::skan::skasuj_obrazy(mapa, id)
-    })
+    })?;
+    let _blokada = stan::zablokuj(mapa)?;
+    zapisz(mapa, &Polaczenie { posprzatane: skasowane, ..wczytaj(mapa)? })
 }
 
 /// Uzgadnia mapę z wiadrem. `true`: z internetu przyszło coś nowego.
@@ -414,7 +444,10 @@ fn dolacz_do(mapa: &Path, w: &Wiadro) -> Result<(), String> {
         }
         stan::zapisz(mapa, &s)?;
         if !jest(mapa) {
-            zapisz(mapa, &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false, w_toku: None })?;
+            zapisz(
+                mapa,
+                &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false, w_toku: None, posprzatane: BTreeSet::new() },
+            )?;
         }
     }
     synchronizuj(mapa, w).map(|_| ())
@@ -449,14 +482,33 @@ mod tests {
                     } else if let Some(n) = param("name") {
                         let w = p.get(&n).map_or(0, |x| x.0);
                         if param("ifGenerationMatch").unwrap() == w.to_string() {
+                            // Wiadro z historią zmian: poprzednia wersja zostaje pod `nazwa#numer`.
+                            if let Some(stara) = p.remove(&n) {
+                                p.insert(format!("{n}#{w}"), stara);
+                            }
                             p.insert(n, (w + 1, t));
                             (200, w + 1, vec![])
                         } else {
                             (412, w, vec![])
                         }
                     } else if *r.method() == tiny_http::Method::Delete {
-                        let n = url.split("/o/").nth(1).unwrap();
-                        (if p.remove(n).is_some() { 204 } else { 404 }, 0, vec![])
+                        let n = url.split("/o/").nth(1).unwrap().split('?').next().unwrap();
+                        match (param("generation"), p.get(n).map(|x| x.0)) {
+                            (Some(g), Some(w)) if g == w.to_string() => (if p.remove(n).is_some() { 204 } else { 404 }, 0, vec![]),
+                            (Some(g), _) => (if p.remove(&format!("{n}#{g}")).is_some() { 204 } else { 404 }, 0, vec![]),
+                            (None, Some(w)) => {
+                                let stara = p.remove(n).unwrap();
+                                p.insert(format!("{n}#{w}"), stara);
+                                (204, 0, vec![])
+                            }
+                            (None, None) => (404, 0, vec![]),
+                        }
+                    } else if let Some(n) = param("prefix") {
+                        let pasuja = p.iter().filter(|(k, _)| k.starts_with(&n));
+                        let items: Vec<_> = pasuja
+                            .map(|(k, x)| serde_json::json!({ "name": k.split('#').next(), "generation": x.0.to_string() }))
+                            .collect();
+                        (200, 0, serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap())
                     } else {
                         let n = url.split("/o/").nth(1).unwrap().split('?').next().unwrap();
                         match p.get(n) {
@@ -719,6 +771,11 @@ mod tests {
         pliki.lock().unwrap().insert(format!("zdjecia/{}.jpg", ids[0]), (1, vec![]));
         synchronizuj(&b, &wb).unwrap();
         assert_eq!((kopie(&b), w_wiadrze()), (0, 0));
+        // Także na nowym komputerze, który tego zdjęcia nigdy nie miał, i razem z wersjami z historii.
+        pliki.lock().unwrap().insert(format!("zdjecia/{}.jpg#5", ids[0]), (5, vec![]));
+        pliki.lock().unwrap().insert(format!("miniatury/{}.jpg", ids[0]), (6, vec![]));
+        dolacz_do(&t.p("d"), &wiadro(&adres)).unwrap();
+        assert_eq!(w_wiadrze(), 0);
 
         // Zdjęcia z mapy, a nie z kosza, nie da się skasować od razu.
         let dwa = [id(&a, "A/2.png")];

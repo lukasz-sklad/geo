@@ -7,6 +7,7 @@ use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     if cel.starts_with(&zrodlo) || zrodlo.starts_with(&cel) {
         return Err("folder zdjęć i folder mapy nie mogą leżeć jeden w drugim".into());
     }
-    let s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+    let mut s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
 
     let wspolna = wspolna::jest(mapa); // każdy dokłada ze swojego folderu, a nawet z kilku po kolei
     if let Some(stare) = s.zrodlo.as_ref().filter(|z| !wspolna && **z != zrodlo && !zgody.nowe_zrodlo) {
@@ -62,12 +63,11 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
     // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe. Pierwsze, żeby nie zasłoniły zdjęcia z mapy.
     let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
-    let mut tutejsze: Vec<Zdjecie> = if wspolna { z_tego_komputera(&s) } else { s.usuniete.iter().chain(&s.zdjecia).cloned().collect() };
-    // Do v2027.5 zdjęcia leżące wprost w wybranym folderze były zapisane bez jego nazwy.
-    for z in tutejsze.iter_mut().filter(|z| !z.sciezka.contains('/')) {
-        z.sciezka = sciezka_wzgledna(&zrodlo, &zrodlo.join(&z.sciezka))?;
-        (z.kategoria, z.podkategoria) = kategorie(&z.sciezka);
+    let nazwa_folderu = zrodlo.file_name().filter(|_| to_samo_zrodlo).map(|n| n.to_string_lossy().into_owned());
+    if let Some(n) = &nazwa_folderu {
+        s.dopisz_folder(n, wspolna);
     }
+    let tutejsze: Vec<Zdjecie> = if wspolna { z_tego_komputera(&s) } else { s.usuniete.iter().chain(&s.zdjecia).cloned().collect() };
     let znane: HashMap<&str, &Zdjecie> = tutejsze.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
     let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane, &s.skasowane))).collect();
 
@@ -110,6 +110,9 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     // Stan jeszcze raz z dysku: w trakcie przetwarzania edytor mógł zapisać nowe pozycje.
     let _blokada = stan::zablokuj(mapa)?;
     let mut s = if mapa.join("stan.json").exists() { wspolna::stan_do_zmiany(mapa)? } else { Stan::default() };
+    if let Some(n) = &nazwa_folderu {
+        s.dopisz_folder(n, wspolna);
+    }
     let mut ubylo = ubylo;
     if wspolna {
         let w_koszu;
@@ -128,6 +131,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     s.odswiez_reczne();
     s.nadaj_kolory();
     stan::zapisz(mapa, &s)?;
+    posprzataj(mapa, &s)?; // edytor mógł skasować zdjęcie, którego kopię skan właśnie zapisał
     strona::buduj(mapa, &s)?;
 
     let bez = s.zdjecia.iter().filter(|z| s.pozycja(z).is_none()).count();
@@ -175,7 +179,7 @@ fn zbierz(folder: &Path, pliki: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// Pierwszy folder to kategoria, dalsze razem to podkategoria.
-fn kategorie(sciezka: &str) -> (String, String) {
+pub fn kategorie(sciezka: &str) -> (String, String) {
     let mut f: Vec<&str> = sciezka.split('/').collect();
     f.pop();
     match f.split_first() {
@@ -187,14 +191,17 @@ fn kategorie(sciezka: &str) -> (String, String) {
 /// Zdjęcie leżące wprost w wybranym folderze dostaje jego nazwę, tak jakby wybrano folder wyżej.
 fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
     let p = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
-    let folder = zrodlo.file_name().filter(|_| p.iter().count() == 1);
+    // `lukasz/1.jpg` w folderze `lukasz`, w którym jest też `1.jpg`: bez drugiej nazwy oba miałyby tę samą ścieżkę.
+    let to_samo = |f: &&OsStr| p.iter().count() == 2 && p.starts_with(f) && p.file_name().is_some_and(|n| zrodlo.join(n).exists());
+    let folder = zrodlo.file_name().filter(|f| p.iter().count() == 1 || to_samo(f));
     Ok(folder.into_iter().chain(p).map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
 /// Czy plik o ścieżce z `sciezka_wzgledna` nadal jest w folderze.
 pub fn jest_plik(zrodlo: &Path, sciezka: &str) -> bool {
-    let wprost = sciezka.split_once('/').filter(|(f, _)| zrodlo.file_name().is_some_and(|n| n.to_string_lossy() == *f));
-    zrodlo.join(sciezka).exists() || wprost.is_some_and(|(_, p)| !p.contains('/') && zrodlo.join(p).exists())
+    let bez_folderu = sciezka.split_once('/').map(|(_, p)| p);
+    let ten = |p: &str| zrodlo.join(p).exists() && sciezka_wzgledna(zrodlo, &zrodlo.join(p)).is_ok_and(|s| s == sciezka);
+    ten(sciezka) || bez_folderu.is_some_and(ten)
 }
 
 pub fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
@@ -210,6 +217,15 @@ pub fn skasuj_obrazy(mapa: &Path, id: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Dokańcza kasowanie na mapie tylko z tego komputera, np. po przerwaniu. Na wspólnej robi to synchronizacja,
+/// bo najpierw musi skasować kopie w wiadrze.
+pub fn posprzataj(mapa: &Path, s: &Stan) -> Result<(), String> {
+    if wspolna::jest(mapa) {
+        return Ok(());
+    }
+    s.skasowane.iter().try_for_each(|id| skasuj_obrazy(mapa, id))
 }
 
 pub fn gotowe(mapa: &Path, id: &str) -> bool {
@@ -412,6 +428,31 @@ mod tests {
         fs::write(f.join("1.jpg"), "uszkodzone").unwrap();
         skanuj(&f, &mapa).unwrap();
         assert_eq!(grupy(), ["Parki/ Parki/2.jpg", "lukasz/ lukasz/1.jpg"]);
+        // Ten sam plik wprost i w podfolderze o nazwie wybranego: dwa zdjęcia, także przy tym samym rozmiarze i czasie.
+        obrazek(&f.join("1.jpg"), 60);
+        obrazek(&f.join("lukasz/1.jpg"), 120);
+        for p in ["1.jpg", "lukasz/1.jpg"] {
+            let plik = fs::File::options().write(true).open(f.join(p)).unwrap();
+            plik.set_len(3000).unwrap();
+            plik.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        }
+        for _ in 0..2 {
+            skanuj(&f, &mapa).unwrap();
+            assert_eq!(grupy(), ["Parki/ Parki/2.jpg", "lukasz/ lukasz/1.jpg", "lukasz/lukasz lukasz/lukasz/1.jpg"]);
+        }
+        assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && jest_plik(&zrodlo, "lukasz/lukasz/1.jpg"));
+        fs::remove_file(f.join("1.jpg")).unwrap();
+        assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && !jest_plik(&zrodlo, "lukasz/lukasz/1.jpg"));
+
+        // Kopie zdjęcia skasowanego na zawsze, które zostały po przerwaniu, znikają przy następnym skanie.
+        let mut s = stan::wczytaj(&mapa).unwrap();
+        let id = s.zdjecia[0].id.clone();
+        s.usun(std::slice::from_ref(&id), true);
+        s.skasuj(std::slice::from_ref(&id));
+        stan::zapisz(&mapa, &s).unwrap();
+        assert!(super::gotowe(&mapa, &id));
+        skanuj(&f, &mapa).unwrap();
+        assert!(super::WERSJE.iter().all(|(w, ..)| !super::obraz(&mapa, &id, w).exists()));
         fs::remove_dir_all(&t).unwrap();
     }
 
