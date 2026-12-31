@@ -1,7 +1,7 @@
 //! Edytor pozycji: strona mapy z zapisem, dostępna tylko z tego komputera.
 
-use crate::stan::{self, Punkt, Stan};
-use crate::{strona, wspolna, wysylka};
+use crate::stan::{self, Pole, Punkt, Stan, Tryb};
+use crate::{strona, wspolna, wysylka, zamaz};
 use serde::Deserialize;
 use std::fs;
 use std::io::Read;
@@ -38,6 +38,23 @@ struct Usun {
 #[derive(Deserialize)]
 struct Skasuj {
     ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Zamaz {
+    id: String,
+    pola: Option<Vec<Pole>>,
+    tryb: Option<Tryb>,
+}
+
+#[derive(Deserialize)]
+struct Zamazuj {
+    wszystkie: bool,
+}
+
+#[derive(Deserialize)]
+struct Wykryj {
+    id: String,
 }
 
 /// Wśród których zdjęć muszą być zmieniane.
@@ -97,6 +114,30 @@ struct Edytor<'a> {
     synchro: Arc<Mutex<Synchro>>,
     /// Budzi synchronizację po zapisie. `None`: mapa tylko na tym komputerze.
     budzik: Option<Sender<()>>,
+    blad_zamazywania: Arc<Mutex<Option<String>>>,
+}
+
+/// W tle sprawdza zdjęcia, które mają być zamazane: nowe z tego komputera i dodane przez drugą osobę.
+fn uruchom_zamazywanie(mapa: &Path) -> Arc<Mutex<Option<String>>> {
+    let blad = Arc::new(Mutex::new(None));
+    let (mapa, wynik) = (mapa.to_path_buf(), Arc::clone(&blad));
+    std::thread::spawn(move || {
+        let mut znany = None;
+        loop {
+            let zmieniony = fs::metadata(mapa.join("stan.json")).and_then(|m| m.modified()).ok();
+            if zmieniony != znany {
+                let b = zamaz::wykryj_brakujace(&mapa).err();
+                if let Some(b) = &b {
+                    eprintln!("Zamazywanie: {b}");
+                }
+                *wynik.lock().unwrap_or_else(|e| e.into_inner()) = b;
+                // Własny zapis nie budzi ponownie; cudzy w trakcie wykrywania obejrzy następny obrót.
+                znany = zmieniony;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+    blad
 }
 
 /// Od razu, potem po każdym zapisie i co 20 s, żeby zobaczyć zmiany drugiej osoby.
@@ -134,7 +175,7 @@ pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> 
         Server::http(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e} – zamknij poprzedni edytor i spróbuj ponownie"))?;
     let synchro = Arc::default();
     let budzik = wspolna::jest(mapa).then(|| uruchom_synchronizacje(mapa, Arc::clone(&synchro))).transpose()?;
-    let edytor = Edytor { mapa, port, synchro, budzik };
+    let edytor = Edytor { mapa, port, synchro, budzik, blad_zamazywania: uruchom_zamazywanie(mapa) };
     println!("Edytor: http://localhost:{port}/   (koniec: Ctrl+C)");
     if przegladarka {
         // Port już nasłuchuje. Gdy przeglądarka się nie otworzy, adres jest wypisany wyżej.
@@ -145,7 +186,7 @@ pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> 
     std::thread::scope(|watki| {
         for r in serwer.incoming_requests() {
             // Przygotowanie strony czeka na internet, a w tym czasie opisy i pozycje mają się dalej zapisywać.
-            if r.url() == "/api/przygotuj" {
+            if ["/api/przygotuj", "/api/wykryj"].contains(&r.url()) {
                 watki.spawn(move || odpowiedz(edytor, r));
             } else {
                 odpowiedz(edytor, r);
@@ -212,7 +253,11 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
     }
     let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
     match (r.method(), sciezka.as_str()) {
-        (Method::Post, adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/skasuj" | "/api/przygotuj" | "/api/wyslij")) => {
+        (
+            Method::Post,
+            adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/skasuj" | "/api/zamaz" | "/api/zamazuj" | "/api/wykryj"
+            | "/api/przygotuj" | "/api/wyslij"),
+        ) => {
             if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
                 return tekst(403, "Obca strona");
             }
@@ -238,6 +283,35 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
             if adres == "/api/usun" {
                 let Ok(u) = serde_json::from_slice::<Usun>(&t) else { return tekst(400, "Złe dane") };
                 return zmien(e, &u.ids, Gdzie::MapaIKosz, |s| s.usun(&u.ids, u.usun));
+            }
+            if adres == "/api/zamazuj" {
+                let Ok(z) = serde_json::from_slice::<Zamazuj>(&t) else { return tekst(400, "Złe dane") };
+                return zmien(e, &[], Gdzie::Mapa, |s| s.zamazuj = z.wszystkie);
+            }
+            if adres == "/api/wykryj" {
+                let Ok(w) = serde_json::from_slice::<Wykryj>(&t) else { return tekst(400, "Złe dane") };
+                if !stan::wczytaj(mapa)?.zdjecia.iter().any(|z| z.id == w.id) {
+                    return tekst(409, "Zdjęcia zmieniły się od otwarcia edytora");
+                }
+                return Ok((200, "application/json", serde_json::to_vec(&zamaz::wykryj(mapa, &w.id)?).map_err(|e| e.to_string())?));
+            }
+            if adres == "/api/zamaz" {
+                let Ok(z) = serde_json::from_slice::<Zamaz>(&t) else { return tekst(400, "Złe dane") };
+                if z.pola.as_ref().is_some_and(|p| p.len() > 300 || !p.iter().all(Pole::poprawne)) {
+                    return tekst(400, "Złe pola");
+                }
+                let mut po = serde_json::Value::Null;
+                let o = zmien(e, std::slice::from_ref(&z.id), Gdzie::Mapa, |s| {
+                    s.popraw_zamazanie(&z.id, z.pola, z.tryb);
+                    let zam = &s.zamazane[&z.id];
+                    po = serde_json::json!({ "obraz": s.obraz(&z.id).filter(|o| *o != z.id), "czeka": s.obraz(&z.id).is_none(), "tryb": zam.tryb, "pola": zam.pola });
+                })?;
+                if o.0 != 200 {
+                    return Ok(o);
+                }
+                let blad: serde_json::Value = serde_json::from_slice(&o.2).map_err(|e| e.to_string())?;
+                po["bladStrony"] = blad["bladStrony"].clone();
+                return Ok((200, "application/json", po.to_string().into_bytes()));
             }
             if adres == "/api/skasuj" {
                 let Ok(k) = serde_json::from_slice::<Skasuj>(&t) else { return tekst(400, "Złe dane") };
@@ -265,6 +339,11 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
             }
             Ok((200, "text/javascript; charset=utf-8", js.into_bytes()))
         }
+        (Method::Get, "/api/zamazywanie") => {
+            let blad = e.blad_zamazywania.lock().map_err(|e| e.to_string())?.clone();
+            let o = serde_json::json!({ "zostalo": stan::wczytaj(mapa)?.do_sprawdzenia().len(), "blad": blad });
+            Ok((200, "application/json", o.to_string().into_bytes()))
+        }
         (Method::Get, "/api/synchro") => {
             let s = e.synchro.lock().map_err(|e| e.to_string())?.clone();
             // Strona porównuje numer zmian z tym, z którym się wczytała.
@@ -281,6 +360,16 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 if s == n {
                     return Ok((200, typ, fs::read(mapa.join("strona").join(n)).map_err(|e| format!("{n}: {e}"))?));
                 }
+            }
+            if let Some((w, n)) = s.strip_prefix("zamazane/").and_then(|s| s.split_once('/')) {
+                let nazwa = n.strip_suffix(".jpg").filter(|n| n.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+                let (Some(n), true) = (nazwa, crate::skan::WERSJE.iter().any(|x| x.0 == w)) else {
+                    return tekst(404, "Nie ma takiej strony");
+                };
+                return match fs::read(zamaz::folder(mapa, w).join(format!("{n}.jpg"))) {
+                    Ok(t) => Ok((200, "image/jpeg", t)),
+                    Err(_) => tekst(404, "Nie ma takiego zdjęcia"),
+                };
             }
             let id = s.split_once('/').filter(|(f, _)| crate::skan::WERSJE.iter().any(|w| w.0 == *f));
             match id.and_then(|(f, n)| Some((f, n.strip_suffix(".jpg")?))) {

@@ -1,8 +1,8 @@
 [package]
 name = "geo-mapa"
-version = "2027.7.0"
+version = "2027.8.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.91"
 description = "Mapa Google ze zdjęć w folderach: foldery to kategorie, podfoldery to podkategorie"
 publish = false
 
@@ -17,11 +17,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] } # współrzędne nie mogą się zmieniać przy synchronizacji
 sha2 = "0.10"
 tiny_http = "0.12"
+tract-onnx = "0.23.12"
 ureq = "3"
 
 [profile.release]
 lto = "thin"
+strip = true
 
 # Bez tego miniatury w wersji testowej powstają bardzo wolno.
 [profile.dev.package."*"]
 opt-level = 3
+debug = false # inaczej kompilacja tract zajmuje kilka GB pamięci

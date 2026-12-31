@@ -19,6 +19,12 @@
     <a href="punkty.csv" download title="Nazwy, teksty, współrzędne i linki do zdjęć">Excel (CSV)</a>
     <a href="mapa.kml" download title="Do Google Earth i Moich Map Google">KML</a>
   </p>
+  <section id="zamazywanie" hidden>
+    <label><input id="zamazuj" type="checkbox"> Zamazuj twarze i tablice na wszystkich zdjęciach</label>
+    <p id="zamazywanie-stan" class="pusto" role="status"></p>
+    <button id="zamazane-gotowe" class="przycisk" type="button" hidden>Pokaż wynik</button>
+    <button id="przejrzyj" class="przycisk" type="button">Przejrzyj zdjęcia</button>
+  </section>
   <p id="synchro" role="status" hidden><span id="synchro-stan"></span> <button id="nowe-zmiany" type="button" hidden>Pokaż nowe zmiany</button></p>
   <p id="wysylka" hidden><button id="wyslij" class="przycisk" type="button">Wyślij stronę do internetu</button> <span id="wysylka-stan" role="status"></span></p>
   <section id="bez-pozycji" hidden>
@@ -63,14 +69,39 @@
         <span id="zapisano" role="status"></span>
         <button id="ponow" type="submit" hidden>Zapisz ponownie</button>
       </form>
+      <p id="stan-zamazania" hidden></p>
       <p id="akcje">
         <a id="google" target="_blank" rel="noopener">Otwórz w Mapach Google</a>
         <button id="cofnij" type="button" hidden>Usuń ręczną pozycję</button>
+        <button id="zamaz" type="button" hidden>Zamazywanie i podgląd</button>
         <button id="usun" type="button" hidden>Usuń zdjęcie z mapy</button>
       </p>
     </div>
   </article>
 </main>
+<dialog id="okno" aria-labelledby="okno-nazwa">
+  <header>
+    <h2 id="okno-nazwa"></h2>
+    <button id="okno-poprz" class="przycisk" type="button" aria-label="Poprzednie zdjęcie">‹</button>
+    <span id="okno-ktore"></span>
+    <button id="okno-nast" class="przycisk" type="button" aria-label="Następne zdjęcie">›</button>
+    <button id="okno-zamknij" class="przycisk" type="button">Zamknij</button>
+  </header>
+  <div id="okno-opcje">
+    <label>To zdjęcie:
+      <select id="okno-tryb">
+        <option value="ogolny">jak wszystkie</option>
+        <option value="tak">zamazuj</option>
+        <option value="nie">nie zamazuj</option>
+      </select>
+    </label>
+    <button id="okno-szukaj" class="przycisk" type="button">Znajdź twarze i tablice</button>
+    <label><input id="okno-podglad" type="checkbox"> Podgląd: tak zobaczy klient</label>
+    <span id="okno-stan" role="status"></span>
+  </div>
+  <p id="okno-pomoc" class="pusto">Przeciągnij po zdjęciu, żeby coś zamazać. Kliknij ramkę, żeby ją zdjąć.</p>
+  <div id="scena"><div id="plotno"><img id="okno-foto" alt="" draggable="false"><div id="pola"></div></div></div>
+</dialog>
 <script src="dane.js"></script>
 <script src="markerclusterer.js"></script>
 <script src="mapa.js"></script>

@@ -1,6 +1,7 @@
 //! Pliki folderu mapy: `stan.json` (zdjęcia, pozycje, kolory) i `ustawienia.json` (edytuje użytkownik).
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,41 @@ pub struct Zdjecie {
     /// Skrót wyglądu: podobny dla tego samego zdjęcia w innym rozmiarze albo jakości.
     #[serde(default)]
     pub odcisk: Option<u64>,
+}
+
+/// Prostokąt do zamazania w dziesięciotysięcznych częściach zdjęcia, więc pasuje do każdego rozmiaru.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Pole {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl Pole {
+    pub fn poprawne(&self) -> bool {
+        let miesci = |a: u16, d: u16| d > 0 && u32::from(a) + u32::from(d) <= 10_000;
+        miesci(self.x, self.w) && miesci(self.y, self.h)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Tryb {
+    /// Tak jak ustawiono dla wszystkich zdjęć.
+    #[default]
+    Ogolny,
+    Tak,
+    Nie,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+pub struct Zamazanie {
+    /// `None`: zdjęcie nie było jeszcze sprawdzone.
+    pub pola: Option<Vec<Pole>>,
+    pub tryb: Tryb,
+    /// Pola poprawione przez człowieka; samo wykrywanie już ich nie zmienia.
+    pub reczne: bool,
 }
 
 /// Plik z folderu na tym komputerze (wspólna mapa ma też zdjęcia, których tu nie ma).
@@ -98,6 +134,11 @@ pub struct Stan {
     /// Usunięte na zawsze. Zostaje samo `id`, żeby zdjęcie nie wróciło z folderu ani z drugiego komputera.
     #[serde(default)]
     pub skasowane: BTreeSet<String>,
+    /// Zamazywanie twarzy i tablic na wszystkich zdjęciach.
+    #[serde(default)]
+    pub zamazuj: bool,
+    #[serde(default)]
+    pub zamazane: BTreeMap<String, Zamazanie>,
     /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
     #[serde(default)]
     pub tutaj: BTreeMap<String, Lokalny>,
@@ -158,6 +199,65 @@ impl Stan {
         self.usuniete = zostaja;
         self.skasowane.extend(kosz.into_iter().map(|z| z.id));
         self.reczne.retain(|r| !self.skasowane.contains(&r.id));
+        self.zamazane.retain(|id, _| !self.skasowane.contains(id));
+    }
+
+    pub fn zamazuje(&self, id: &str) -> bool {
+        match self.zamazane.get(id).map(|z| z.tryb).unwrap_or_default() {
+            Tryb::Ogolny => self.zamazuj,
+            Tryb::Tak => true,
+            Tryb::Nie => false,
+        }
+    }
+
+    /// Pola do zamazania na stronie. `None`: zdjęcie czeka na sprawdzenie i klient nie może go jeszcze zobaczyć.
+    pub fn pola(&self, id: &str) -> Option<&[Pole]> {
+        if self.zamazuje(id) {
+            self.zamazane.get(id)?.pola.as_deref()
+        } else {
+            Some(&[])
+        }
+    }
+
+    /// Nazwa kopii zależy od pól, bo przeglądarki pamiętają zdjęcia przez tydzień i pokazałyby poprzednią.
+    pub fn nazwa_zamazanego(id: &str, pola: &[Pole]) -> Option<String> {
+        const WERSJA: &str = "1"; // zmienić razem ze sposobem zamazywania
+        if pola.is_empty() {
+            return None;
+        }
+        let t = serde_json::to_string(pola).unwrap_or_default();
+        let skrot = Sha256::digest(format!("{WERSJA}{t}"));
+        Some(format!("{id}-{}", skrot.iter().take(5).map(|b| format!("{b:02x}")).collect::<String>()))
+    }
+
+    /// Nazwa pliku zdjęcia na stronie, bez rozszerzenia. `None`: jeszcze nie na stronę.
+    pub fn obraz(&self, id: &str) -> Option<String> {
+        let pola = self.pola(id)?;
+        Some(Self::nazwa_zamazanego(id, pola).unwrap_or_else(|| id.into()))
+    }
+
+    pub fn do_sprawdzenia(&self) -> Vec<String> {
+        self.zdjecia.iter().filter(|z| self.pola(&z.id).is_none()).map(|z| z.id.clone()).collect()
+    }
+
+    pub fn wykryte(&mut self, id: &str, pola: Vec<Pole>) {
+        let z = self.zamazane.entry(id.into()).or_default();
+        if z.pola.is_none() {
+            z.pola = Some(pola); // w trakcie wykrywania ktoś mógł zaznaczyć pola sam
+        }
+    }
+
+    /// Poprawki człowieka. Zaznaczenie pola włącza zamazywanie także wtedy, gdy ogólnie jest wyłączone.
+    pub fn popraw_zamazanie(&mut self, id: &str, pola: Option<Vec<Pole>>, tryb: Option<Tryb>) {
+        let bylo = self.zamazuje(id);
+        let z = self.zamazane.entry(id.into()).or_default();
+        if let Some(p) = pola {
+            if !bylo && !p.is_empty() {
+                z.tryb = Tryb::Tak;
+            }
+            (z.pola, z.reczne) = (Some(p), true);
+        }
+        z.tryb = tryb.unwrap_or(z.tryb);
     }
 
     /// Pary, które wyglądają na to samo zdjęcie w innym rozmiarze lub jakości. Tylko podpowiedź dla człowieka.
@@ -379,6 +479,31 @@ mod tests {
         // Zdjęcie, które ma już folder, zostaje w nim.
         s.doloz(Path::new("/drugi"), vec![z("1", "drugi/a.jpg", "t")]);
         assert_eq!(s.zdjecia[0].sciezka, "lukasz/a.jpg");
+    }
+
+    #[test]
+    fn zamazywanie_ogolne_i_przy_zdjeciu() {
+        let p = vec![Pole { x: 1, y: 2, w: 3, h: 4 }];
+        let mut s = Stan { zdjecia: vec![z("a1", "a.jpg", "t"), z("a2", "b.jpg", "t")], ..Default::default() };
+        assert_eq!((s.obraz("a1"), s.do_sprawdzenia().len()), (Some("a1".into()), 0));
+        // Włączone: dopóki zdjęcie nie jest sprawdzone, nie ma go na stronie.
+        s.zamazuj = true;
+        assert_eq!((s.obraz("a1"), s.do_sprawdzenia().len()), (None, 2));
+        s.wykryte("a1", p.clone());
+        s.wykryte("a2", vec![]);
+        let nazwa = s.obraz("a1").unwrap();
+        assert!(nazwa.starts_with("a1-") && s.obraz("a2").unwrap() == "a2" && s.do_sprawdzenia().is_empty());
+        s.popraw_zamazanie("a1", None, Some(Tryb::Nie));
+        assert_eq!(s.obraz("a1").unwrap(), "a1");
+        // Ręczne pole działa bez ustawienia ogólnego, a wykrywanie go nie zastąpi.
+        s.zamazuj = false;
+        s.popraw_zamazanie("a2", Some(p.clone()), None);
+        s.wykryte("a2", vec![]);
+        assert_eq!((s.zamazane["a2"].tryb, s.pola("a2")), (Tryb::Tak, Some(&p[..])));
+        // Inne pola to inna nazwa pliku.
+        s.popraw_zamazanie("a1", Some(vec![Pole { x: 2, ..p[0] }]), Some(Tryb::Tak));
+        assert_ne!(s.obraz("a1").unwrap(), nazwa);
+        assert!(!Pole { x: 9000, y: 0, w: 1001, h: 1 }.poprawne() && !Pole { x: 0, y: 0, w: 0, h: 1 }.poprawne());
     }
 
     #[test]

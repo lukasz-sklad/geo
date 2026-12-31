@@ -2,7 +2,7 @@
 
 use crate::dostep::{self, token_google, Google};
 use crate::skan::WERSJE;
-use crate::{hosting, stan, strona, wspolna};
+use crate::{hosting, stan, strona, wspolna, zamaz};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -96,12 +96,13 @@ pub fn przygotuj(mapa: &Path) -> Result<Gotowa, String> {
     stan::wczytaj(mapa)?;
     let _wysylka = blokada(mapa)?;
     uzgodnij(mapa)?;
+    zamaz::wykryj_brakujace(mapa).map_err(|e| format!("{e}. Strona nie została przygotowana"))?;
     let _blokada = stan::zablokuj(mapa)?;
     let projekt = projekt(mapa)?; // dopiero teraz, bo synchronizacja mogła przynieść nowe ustawienia
     let s = stan::wczytaj(mapa)?;
     strona::buduj(mapa, &s)?;
     zamroz(mapa)?;
-    let ile = s.zdjecia.iter().filter(|z| s.pozycja(z).is_some()).count();
+    let ile = s.zdjecia.iter().filter(|z| s.pozycja(z).is_some() && s.obraz(&z.id).is_some()).count();
     Ok(Gotowa { ile, adres: format!("https://{projekt}.web.app"), znak: znak(&mapa.join(KOPIA), &projekt)? })
 }
 

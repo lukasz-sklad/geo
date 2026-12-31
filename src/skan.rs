@@ -252,7 +252,7 @@ fn odcisk(mapa: &Path, id: &str) -> Option<u64> {
     Some(bity.fold(0, |o, (x, y)| (o << 1) | u64::from(maly.get_pixel(x, y)[0] < maly.get_pixel(x + 1, y)[0])))
 }
 
-fn dekoduj(bajty: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
+pub fn dekoduj(bajty: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
     let r = ImageReader::new(Cursor::new(bajty)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut d = r.into_decoder().map_err(|e| e.to_string())?;
     let obrot = d.orientation().map_err(|e| e.to_string())?;
@@ -263,7 +263,7 @@ fn dekoduj(bajty: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
 }
 
 /// Nowy plik z samych pikseli: na stronę nie trafia EXIF, autor ani numer aparatu.
-fn zapisz_jpeg(img: &DynamicImage, icc: Option<Vec<u8>>, bok: u32, jakosc: u8, cel: &Path) -> Result<(), String> {
+pub fn zapisz_jpeg(img: &DynamicImage, icc: Option<Vec<u8>>, bok: u32, jakosc: u8, cel: &Path) -> Result<(), String> {
     let maly =
         if img.width().max(img.height()) > bok { img.resize(bok, bok, image::imageops::FilterType::CatmullRom) } else { img.clone() };
     let rgb = maly.to_rgb8();

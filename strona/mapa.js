@@ -40,8 +40,11 @@ function dopisz(tekst) {
 
 // ---- Panel -------------------------------------------------------------------------------------
 
+/** Adres zdjęcia takiego, jakie widzi klient. W edytorze zamazane kopie leżą osobno. */
+const plikZdjecia = (z, rozmiar) => `${D.edycja && z.obraz ? "zamazane/" : ""}${rozmiar}/${z.obraz ?? z.id}.jpg`;
+
 function miniatura(z, klik) {
-  const img = el("img", { src: `miniatury/${z.id}.jpg`, loading: "lazy", alt: z.nazwa });
+  const img = el("img", { src: plikZdjecia(z, "miniatury"), loading: "lazy", alt: z.nazwa });
   const b = el("button", { type: "button", className: "mini", title: z.nazwa }, img);
   b.addEventListener("click", klik);
   return b;
@@ -196,9 +199,8 @@ function otworz(z) {
   const i = zdjecia.indexOf(z);
   odlozPola();
   otwarte = { zdjecia, i };
-  $("foto").src = `zdjecia/${z.id}.jpg`;
   $("foto").alt = z.nazwa;
-  $("pelne").href = `zdjecia/${z.id}.jpg`;
+  pokazFoto(z);
   $("nazwa").textContent = z.nazwa;
   $("tekst").textContent = z.tekst;
   $("tekst").hidden = D.edycja || !z.tekst;
@@ -220,6 +222,15 @@ function otworz(z) {
   $("karta").hidden = false;
   // Karta zmniejsza mapę i mogłaby zasłonić pinezkę.
   if (mapa) requestAnimationFrame(() => mapa.panTo({ lat: z.lat, lng: z.lng }));
+}
+
+function pokazFoto(z) {
+  $("foto").src = $("pelne").href = plikZdjecia(z, "zdjecia");
+  if (!D.edycja) return;
+  $("stan-zamazania").hidden = !z.czeka && !z.obraz;
+  $("stan-zamazania").textContent = z.czeka
+    ? "Czeka na sprawdzenie twarzy i tablic. Klient jeszcze go nie zobaczy."
+    : "Tak zobaczy je klient, z zamazaniem.";
 }
 
 function zamknij() {
@@ -680,6 +691,213 @@ function rysujZgubione() {
   );
 }
 
+// ---- Zamazywanie -------------------------------------------------------------------------------
+
+let okno = null; // { zdjecia, i }
+let kolejkaZamazan = Promise.resolve();
+
+async function wyslijJson(adres, tresc) {
+  const o = await fetch(adres, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(tresc) });
+  if (!o.ok) throw new Error(await o.text());
+  return o.json();
+}
+
+function otworzOkno(zdjecia, i) {
+  if (!zdjecia.length) return;
+  okno = { zdjecia, i };
+  $("okno-podglad").checked = false;
+  if (!$("okno").open) $("okno").showModal();
+  $("okno-stan").textContent = "";
+  rysujOkno();
+}
+
+const wOknie = () => okno.zdjecia[okno.i];
+
+function rysujOkno() {
+  const z = wOknie();
+  const podglad = $("okno-podglad").checked;
+  $("okno-nazwa").textContent = `${nazwaFolderu(z)}: ${z.nazwa}`;
+  $("okno-ktore").textContent = `${okno.i + 1} z ${okno.zdjecia.length}`;
+  $("okno-poprz").disabled = $("okno-nast").disabled = okno.zdjecia.length < 2;
+  $("okno-tryb").value = z.tryb;
+  const adres = podglad ? plikZdjecia(z, "zdjecia") : `zdjecia/${z.id}.jpg`;
+  if ($("okno-foto").getAttribute("src") !== adres) $("okno-foto").src = adres;
+  $("okno-foto").alt = z.nazwa;
+  $("plotno").classList.toggle("rysuje", !podglad);
+  $("okno-pomoc").style.visibility = podglad ? "hidden" : "visible"; // bez przesuwania zdjęcia
+  $("pola").replaceChildren(...(podglad ? [] : (z.pola ?? []).map((p) => ramka(p, () => zapiszPola(z, (z.pola ?? []).filter((x) => x !== p))))));
+  if (podglad && z.czeka) $("okno-stan").textContent = "To zdjęcie czeka na sprawdzenie, klient jeszcze go nie zobaczy.";
+}
+
+/** Cała ramka jest przyciskiem, bo osobny krzyżyk zasłaniałby małe twarze. */
+function ramka(p, usunPole) {
+  const r = el("button", { type: "button", className: "pole", title: "Kliknij, żeby tego nie zamazywać" });
+  r.setAttribute("aria-label", "Nie zamazuj tego miejsca");
+  Object.assign(r.style, { left: `${p.x / 100}%`, top: `${p.y / 100}%`, width: `${p.w / 100}%`, height: `${p.h / 100}%` });
+  if (usunPole) r.addEventListener("click", usunPole);
+  return r;
+}
+
+/** Całe zdjęcie w oknie, także powiększone, bo na małym trudno trafić w tablicę. */
+function dopasujPlotno() {
+  const { naturalWidth: w, naturalHeight: h } = $("okno-foto");
+  if (!w) return;
+  const skala = Math.min($("scena").clientWidth / w, $("scena").clientHeight / h, 2);
+  Object.assign($("okno-foto").style, { width: `${w * skala}px`, height: `${h * skala}px` });
+}
+
+/** Kolejno, żeby szybkie poprawki nie wyprzedziły się w drodze. Po błędzie wraca to, co jest zapisane. */
+function zmienZamazanie(z, zmiana) {
+  const przed = z.zapisane ?? { pola: z.pola, tryb: z.tryb };
+  z.zapisane = przed;
+  Object.assign(z, zmiana);
+  $("okno-stan").textContent = "Zapisuję…";
+  rysujOkno();
+  kolejkaZamazan = kolejkaZamazan.then(async () => {
+    try {
+      const { bladStrony, obraz, czeka, tryb, pola } = await wyslijJson("api/zamaz", { id: z.id, ...zmiana });
+      z.zapisane = { pola, tryb };
+      Object.assign(z, { obraz: obraz ?? undefined, czeka });
+      if (zmiana.pola) z.tryb = tryb; // zaznaczenie pola mogło włączyć zamazywanie
+      $("okno-stan").textContent = bladStrony ? `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}` : "Zapisano";
+    } catch (e) {
+      Object.assign(z, z.zapisane);
+      $("okno-stan").textContent = `Nie zapisano: ${e.message}`;
+    }
+    if (okno) rysujOkno();
+  });
+  return kolejkaZamazan;
+}
+
+const zapiszPola = (z, pola) => zmienZamazanie(z, { pola });
+
+async function szukaj() {
+  const z = wOknie();
+  $("okno-szukaj").disabled = true;
+  $("okno-stan").textContent = "Szukam twarzy i tablic…";
+  try {
+    const znalezione = await wyslijJson("api/wykryj", { id: z.id });
+    const srodek = (p) => [p.x + p.w / 2, p.y + p.h / 2];
+    const jest = (p) => (z.pola ?? []).some((q) => {
+      const [x, y] = srodek(p);
+      return x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h;
+    });
+    const nowe = znalezione.filter((p) => !jest(p));
+    if (nowe.length || !z.pola) await zapiszPola(z, [...(z.pola ?? []), ...nowe]);
+    $("okno-stan").textContent = nowe.length ? `Zaznaczone nowe miejsca: ${nowe.length}.` : "Nie znalazłem nic nowego.";
+  } catch (e) {
+    $("okno-stan").textContent = `Nie udało się: ${e.message}`;
+  }
+  $("okno-szukaj").disabled = false;
+}
+
+function przesunOkno(o) {
+  const n = okno.zdjecia.length;
+  okno.i = (okno.i + o + n) % n;
+  $("okno-stan").textContent = "";
+  rysujOkno();
+}
+
+function uruchomRysowanie() {
+  const plotno = $("plotno");
+  let start = null;
+  const punkt = (e) => {
+    const r = plotno.getBoundingClientRect();
+    const d = (a, b) => Math.round(Math.max(0, Math.min(1, a / b)) * 10000);
+    return [d(e.clientX - r.left, r.width), d(e.clientY - r.top, r.height)];
+  };
+  const pole = ([x1, y1], [x2, y2]) => ({ x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2) });
+  plotno.addEventListener("pointerdown", (e) => {
+    if ($("okno-podglad").checked || e.button || e.target.closest("button")) return;
+    plotno.setPointerCapture(e.pointerId);
+    start = { p: punkt(e), z: wOknie(), ramka: ramka({ x: 0, y: 0, w: 0, h: 0 }) };
+    $("pola").append(start.ramka);
+  });
+  plotno.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    const nowa = ramka(pole(start.p, punkt(e)));
+    start.ramka.replaceWith(nowa);
+    start.ramka = nowa;
+  });
+  plotno.addEventListener("pointerup", (e) => {
+    if (!start) return;
+    const { p, z } = start;
+    start.ramka.remove();
+    start = null;
+    const nowe = pole(p, punkt(e));
+    const r = plotno.getBoundingClientRect();
+    // Samo kliknięcie to nie zaznaczenie.
+    if ((nowe.w * r.width) / 10000 >= 5 && (nowe.h * r.height) / 10000 >= 5) zapiszPola(z, [...(z.pola ?? []), nowe]);
+  });
+  plotno.addEventListener("pointercancel", () => {
+    start?.ramka.remove();
+    start = null;
+  });
+}
+
+async function sprawdzZamazywanie() {
+  try {
+    const { zostalo, blad } = await (await fetch("api/zamazywanie")).json();
+    const czekalo = D.zdjecia.some((z) => z.czeka);
+    $("zamazywanie-stan").textContent = blad
+      ? `Nie wszystko się udało: ${blad}`
+      : zostalo
+        ? `Szukam twarzy i tablic, zostało zdjęć: ${zostalo}. Do tego czasu klient ich nie zobaczy.`
+        : D.zamazuj
+          ? "Program może coś przeoczyć, dlatego przejrzyj zdjęcia przed wysłaniem strony."
+          : "Pojedyncze zdjęcie zamażesz przyciskiem przy nim.";
+    $("zamazane-gotowe").hidden = !(czekalo && zostalo < D.zdjecia.filter((z) => z.czeka).length);
+    if (zostalo || czekalo) setTimeout(sprawdzZamazywanie, 3000);
+  } catch {
+    setTimeout(sprawdzZamazywanie, 5000);
+  }
+}
+
+async function przelaczZamazywanie() {
+  const wszystkie = $("zamazuj").checked;
+  if (!wszystkie && !confirm("Wyłączyć zamazywanie na wszystkich zdjęciach? Po wysłaniu strony klient zobaczy twarze i tablice.")) {
+    $("zamazuj").checked = true;
+    return;
+  }
+  try {
+    await kolejkaOpisow;
+    await wyslijJson("api/zamazuj", { wszystkie });
+    przeladuj();
+  } catch (e) {
+    $("zamazuj").checked = !wszystkie;
+    komunikat(`Nie udało się zmienić zamazywania: ${e.message}`);
+  }
+}
+
+function uruchomZamazywanie() {
+  $("zamazywanie").hidden = false;
+  $("zamaz").hidden = false;
+  $("zamazuj").checked = D.zamazuj;
+  $("zamazuj").addEventListener("change", przelaczZamazywanie);
+  $("zamazane-gotowe").addEventListener("click", przeladuj);
+  const poFolderach = [...D.zdjecia].sort((a, b) => porownaj(nazwaFolderu(a), nazwaFolderu(b)) || porownajNazwy(a, b));
+  $("przejrzyj").addEventListener("click", () => otworzOkno(poFolderach, 0));
+  $("zamaz").addEventListener("click", () => otworzOkno(otwarte.zdjecia, otwarte.i));
+  $("okno-poprz").addEventListener("click", () => przesunOkno(-1));
+  $("okno-nast").addEventListener("click", () => przesunOkno(1));
+  $("okno-zamknij").addEventListener("click", () => $("okno").close());
+  $("okno-szukaj").addEventListener("click", szukaj);
+  $("okno-tryb").addEventListener("change", (e) => zmienZamazanie(wOknie(), { tryb: e.target.value }));
+  $("okno-podglad").addEventListener("change", () => kolejkaZamazan.then(rysujOkno));
+  $("okno-foto").addEventListener("load", dopasujPlotno);
+  addEventListener("resize", dopasujPlotno);
+  $("okno").addEventListener("close", () => {
+    kolejkaZamazan.then(() => {
+      if ($("okno").open) return; // otwarte ponownie, zanim skończył się zapis
+      okno = null;
+      if (otwarte) pokazFoto(otwarte.zdjecia[otwarte.i]);
+      rysujPanel();
+    });
+  });
+  uruchomRysowanie();
+  sprawdzZamazywanie();
+}
+
 // ---- Start -------------------------------------------------------------------------------------
 
 window.startMapy = () => {
@@ -718,7 +936,12 @@ $("poprz").addEventListener("click", () => przesun(-1));
 $("nast").addEventListener("click", () => przesun(1));
 $("cofnij").addEventListener("click", () => zapisz([otwarte.zdjecia[otwarte.i]], null));
 addEventListener("keydown", (e) => {
-  if (e.target.closest?.("input, textarea")) return; // strzałki w polu przesuwają kursor
+  if (e.target.closest?.("input, textarea, select")) return; // strzałki w polu przesuwają kursor
+  if ($("okno").open) {
+    if (e.key === "ArrowLeft") przesunOkno(-1);
+    if (e.key === "ArrowRight") przesunOkno(1);
+    return; // Escape zamyka okno samo
+  }
   if (e.key === "Escape") zamknij();
   if (e.key === "ArrowLeft") przesun(-1);
   if (e.key === "ArrowRight") przesun(1);
@@ -736,6 +959,7 @@ if (D.edycja) {
     if (ostrzezenie) dopisz(ostrzezenie);
   } catch {}
   $("usun").addEventListener("click", () => usun([otwarte.zdjecia[otwarte.i].id], true));
+  uruchomZamazywanie();
   $("usun-wybrane").addEventListener("click", () => usun([...wybrane], true));
   $("nowe-zmiany").addEventListener("click", przeladuj);
 }
