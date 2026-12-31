@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::skan::jest_plik;
+use crate::skan::{jest_plik, kategorie};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Punkt {
@@ -169,6 +169,29 @@ impl Stan {
             pary.extend(z[i + 1..].iter().filter(|(b, y)| (x ^ y).count_ones() <= 3 && !inny_czas(a, b)).map(|(b, _)| [&*a.id, &*b.id]));
         }
         pary
+    }
+
+    /// Do v2027.5 zdjęcia leżące wprost w wybranym folderze były zapisane bez jego nazwy. Razem z opisami, bo te po
+    /// ponownym eksporcie rozpoznaje się po ścieżce. We wspólnej mapie tylko zdjęcia z folderu tego komputera.
+    pub fn dopisz_folder(&mut self, folder: &str, wspolna: bool) {
+        let nasze: HashSet<String> = self.tutaj.iter().filter(|(p, _)| !p.contains('/')).map(|(_, l)| l.id.clone()).collect();
+        let zmien = |id: &str, sciezka: &mut String| {
+            let tak = !sciezka.contains('/') && (!wspolna || nasze.contains(id));
+            if tak {
+                *sciezka = format!("{folder}/{sciezka}");
+            }
+            tak
+        };
+        for z in self.zdjecia.iter_mut().chain(&mut self.usuniete) {
+            if zmien(&z.id, &mut z.sciezka) {
+                (z.kategoria, z.podkategoria) = kategorie(&z.sciezka);
+            }
+        }
+        for r in &mut self.reczne {
+            zmien(&r.id, &mut r.sciezka);
+        }
+        let tutaj = std::mem::take(&mut self.tutaj).into_iter();
+        self.tutaj = tutaj.map(|(p, l)| (if p.contains('/') { p } else { format!("{folder}/{p}") }, l)).collect();
     }
 
     /// Wspólna mapa: skan dokłada zdjęcia z folderu tego komputera i niczego nie usuwa. Zwraca liczbę nowych i pominiętych.
@@ -379,6 +402,27 @@ mod tests {
         // Zdjęcie, które ma już folder, zostaje w nim.
         s.doloz(Path::new("/drugi"), vec![z("1", "drugi/a.jpg", "t")]);
         assert_eq!(s.zdjecia[0].sciezka, "lukasz/a.jpg");
+    }
+
+    #[test]
+    fn dopisany_folder_i_ponowny_eksport_naraz() {
+        for wspolna in [false, true] {
+            let mut s = Stan { zdjecia: vec![z("1", "a.jpg", "t"), z("2", "b.jpg", "t2")], ..Default::default() };
+            s.zrodlo = Some("/lukasz".into());
+            s.tutaj = [Lokalny::wpis(&s.zdjecia[0])].into();
+            s.opisz("1", "Ławka", "");
+            s.opisz("2", "Cudza", "");
+            s.dopisz_folder("lukasz", wspolna);
+            // We wspólnej mapie zdjęcie z innego komputera zostaje bez zmian.
+            let sciezki: Vec<_> = s.zdjecia.iter().chain(&s.usuniete).map(|z| z.sciezka.as_str()).collect();
+            assert_eq!(sciezki, ["lukasz/a.jpg", if wspolna { "b.jpg" } else { "lukasz/b.jpg" }]);
+            assert_eq!((s.zdjecia[0].kategoria.as_str(), s.tutaj.contains_key("lukasz/a.jpg")), ("lukasz", true));
+            // Nowy eksport tego samego pliku zastępuje stary i przejmuje opis.
+            let nowy = z("3", "lukasz/a.jpg", "t");
+            s.doloz(Path::new("/lukasz"), vec![nowy.clone()]);
+            s.odswiez_reczne();
+            assert_eq!((s.nazwa(&nowy), s.zdjecia.len(), s.usuniete[0].id.as_str()), ("Ławka", 2, "1"));
+        }
     }
 
     #[test]

@@ -129,7 +129,10 @@ fn uruchom_synchronizacje(mapa: &Path, synchro: Arc<Mutex<Synchro>>) -> Result<S
 type Odpowiedz = (u16, &'static str, Vec<u8>);
 
 pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> {
-    stan::wczytaj(mapa)?;
+    {
+        let _blokada = stan::zablokuj(mapa)?;
+        crate::skan::posprzataj(mapa, &stan::wczytaj(mapa)?)?;
+    }
     let serwer =
         Server::http(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e} – zamknij poprzedni edytor i spróbuj ponownie"))?;
     let synchro = Arc::default();
@@ -243,8 +246,8 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 let Ok(k) = serde_json::from_slice::<Skasuj>(&t) else { return tekst(400, "Złe dane") };
                 let o = zmien(e, &k.ids, Gdzie::Kosz, |s| s.skasuj(&k.ids))?;
                 // Kopie ze wspólnej mapy kasuje synchronizacja, bo najpierw muszą zniknąć ze spisu w internecie.
-                if o.0 == 200 && e.budzik.is_none() {
-                    k.ids.iter().try_for_each(|id| crate::skan::skasuj_obrazy(mapa, id))?;
+                if o.0 == 200 {
+                    crate::skan::posprzataj(mapa, &stan::wczytaj(mapa)?)?;
                 }
                 return Ok(o);
             }
