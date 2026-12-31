@@ -274,9 +274,14 @@ impl Stan {
     /// Do v2027.5 zdjęcia leżące wprost w wybranym folderze były zapisane bez jego nazwy. Razem z opisami, bo te po
     /// ponownym eksporcie rozpoznaje się po ścieżce. We wspólnej mapie tylko zdjęcia z folderu tego komputera.
     pub fn dopisz_folder(&mut self, folder: &str, wspolna: bool) {
-        let nasze: HashSet<String> = self.tutaj.iter().filter(|(p, _)| !p.contains('/')).map(|(_, l)| l.id.clone()).collect();
+        let mapa = self.zdjecia.iter().chain(&self.usuniete).filter(|_| !wspolna).map(|z| &z.sciezka);
+        let wprost: HashSet<String> = mapa.chain(self.tutaj.keys()).filter(|p| !p.contains('/')).cloned().collect();
+        // Plik z podfolderu o tej samej nazwie też dostaje folder, żeby dwa zdjęcia nie miały jednej ścieżki.
+        let bez =
+            |p: &str| wprost.contains(p) || p.strip_prefix(folder).and_then(|p| p.strip_prefix('/')).is_some_and(|p| wprost.contains(p));
+        let nasze: HashSet<String> = self.tutaj.iter().filter(|(p, _)| bez(p)).map(|(_, l)| l.id.clone()).collect();
         let zmien = |id: &str, sciezka: &mut String| {
-            let tak = !sciezka.contains('/') && (!wspolna || nasze.contains(id));
+            let tak = bez(sciezka) && (!wspolna || nasze.contains(id));
             if tak {
                 *sciezka = format!("{folder}/{sciezka}");
             }
@@ -291,7 +296,7 @@ impl Stan {
             zmien(&r.id, &mut r.sciezka);
         }
         let tutaj = std::mem::take(&mut self.tutaj).into_iter();
-        self.tutaj = tutaj.map(|(p, l)| (if p.contains('/') { p } else { format!("{folder}/{p}") }, l)).collect();
+        self.tutaj = tutaj.map(|(p, l)| (if bez(&p) { format!("{folder}/{p}") } else { p }, l)).collect();
     }
 
     /// Wspólna mapa: skan dokłada zdjęcia z folderu tego komputera i niczego nie usuwa. Zwraca liczbę nowych i pominiętych.
@@ -547,6 +552,20 @@ mod tests {
             s.doloz(Path::new("/lukasz"), vec![nowy.clone()]);
             s.odswiez_reczne();
             assert_eq!((s.nazwa(&nowy), s.zdjecia.len(), s.usuniete[0].id.as_str()), ("Ławka", 2, "1"));
+        }
+    }
+
+    #[test]
+    fn dopisany_folder_nie_laczy_dwoch_zdjec() {
+        let mut s =
+            Stan { zdjecia: vec![z("1", "a.jpg", "t"), z("2", "lukasz/a.jpg", "t"), z("3", "lukasz/b.jpg", "t")], ..Default::default() };
+        s.tutaj = s.zdjecia.iter().map(Lokalny::wpis).collect();
+        s.opisz("2", "Druga", "");
+        for _ in 0..2 {
+            s.dopisz_folder("lukasz", false);
+            let sciezki: Vec<_> = s.zdjecia.iter().map(|z| z.sciezka.as_str()).collect();
+            assert_eq!(sciezki, ["lukasz/a.jpg", "lukasz/lukasz/a.jpg", "lukasz/b.jpg"]);
+            assert_eq!((s.tutaj.len(), s.reczne[0].sciezka.as_str()), (3, "lukasz/lukasz/a.jpg"));
         }
     }
 
