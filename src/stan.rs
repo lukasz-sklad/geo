@@ -142,8 +142,8 @@ pub struct Stan {
     /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
     #[serde(default)]
     pub tutaj: BTreeMap<String, Lokalny>,
-    /// Mapa z jednego komputera: ścieżki `folder/plik` z prawdziwego podfolderu o nazwie wybranego folderu.
-    /// Tak samo wyglądają ścieżki plików leżących wprost, a tylko te wolno przepisać po zmianie nazwy folderu.
+    /// Mapa z jednego komputera: `id` zdjęć z prawdziwego podfolderu o nazwie wybranego folderu. Ich ścieżka wygląda
+    /// jak ścieżka pliku leżącego wprost, a tylko takie wolno przepisać po zmianie nazwy folderu.
     #[serde(default)]
     pub z_podfolderu: BTreeSet<String>,
 }
@@ -304,16 +304,14 @@ impl Stan {
     }
 
     /// Po przeniesieniu zdjęć do folderu o innej nazwie. Dotyczy tylko plików leżących wprost w folderze:
-    /// `z_podfolderu` ma jeszcze ścieżki ze starego, a `nowe_z_podfolderu` z nowego.
+    /// `z_podfolderu` ma jeszcze zdjęcia ze starego, a `nowe_z_podfolderu` z nowego.
     pub fn zmien_folder(&mut self, stary: &str, nowy: &str, nowe_z_podfolderu: &BTreeSet<String>) {
         for r in &mut self.reczne {
             let Some(plik) = r.sciezka.strip_prefix(stary).and_then(|p| p.strip_prefix('/')).filter(|p| !p.contains('/')) else { continue };
             let sciezka = format!("{nowy}/{plik}");
-            if self.z_podfolderu.contains(&r.sciezka) || nowe_z_podfolderu.contains(&sciezka) {
-                continue;
-            }
             let jest = |x: &Zdjecie| x.id == r.id || x.sciezka == r.sciezka;
-            if !self.zdjecia.iter().any(jest) && self.zdjecia.iter().any(|x| x.sciezka == sciezka && x.czas.is_some() && x.czas == r.czas) {
+            let nowe = |x: &Zdjecie| x.sciezka == sciezka && x.czas.is_some() && x.czas == r.czas && !nowe_z_podfolderu.contains(&x.id);
+            if !self.z_podfolderu.contains(&r.id) && !self.zdjecia.iter().any(jest) && self.zdjecia.iter().any(nowe) {
                 r.sciezka = sciezka;
             }
         }
