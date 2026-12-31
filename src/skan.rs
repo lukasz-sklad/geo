@@ -113,6 +113,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         }
     } else {
         lista.retain(|z| !s.usuniete.iter().any(|u| u.id == z.id));
+        lista.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
         s.zdjecia = lista;
     }
     s.zrodlo = Some(zrodlo);
@@ -175,9 +176,17 @@ fn kategorie(sciezka: &str) -> (String, String) {
     }
 }
 
+/// Zdjęcie leżące wprost w wybranym folderze dostaje jego nazwę, tak jakby wybrano folder wyżej.
 fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
     let p = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
-    Ok(p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
+    let folder = zrodlo.file_name().filter(|_| p.iter().count() == 1);
+    Ok(folder.into_iter().chain(p).map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+/// Czy plik o ścieżce z `sciezka_wzgledna` nadal jest w folderze.
+pub fn jest_plik(zrodlo: &Path, sciezka: &str) -> bool {
+    let wprost = sciezka.split_once('/').filter(|(f, _)| zrodlo.file_name().is_some_and(|n| n.to_string_lossy() == *f));
+    zrodlo.join(sciezka).exists() || wprost.is_some_and(|(_, p)| !p.contains('/') && zrodlo.join(p).exists())
 }
 
 pub fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
@@ -273,7 +282,7 @@ fn exif_dane(bajty: &[u8]) -> (Option<Punkt>, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{exif_dane, kategorie, Zgody};
+    use super::{exif_dane, jest_plik, kategorie, Zgody};
     use crate::stan;
     use std::fs;
     use std::path::Path;
@@ -360,6 +369,21 @@ mod tests {
         assert!(skanuj(&b, &mapa).is_err());
         super::skanuj(&b, &mapa, Zgody { wyczysc: true, ..Default::default() }).unwrap();
         assert_eq!(ile(), 0);
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn zdjecia_wprost_w_wybranym_folderze() {
+        let t = std::env::temp_dir().join(format!("geo-mapa-wprost-{}", std::process::id()));
+        let (f, mapa) = (t.join("lukasz"), t.join("mapa"));
+        obrazek(&f.join("1.jpg"), 10);
+        obrazek(&f.join("Parki/2.jpg"), 200);
+        skanuj(&f, &mapa).unwrap();
+        let grupy = || stan::wczytaj(&mapa).unwrap().zdjecia.iter().map(|z| format!("{} {}", z.grupa(), z.sciezka)).collect::<Vec<_>>();
+        assert_eq!(grupy(), ["Parki/ Parki/2.jpg", "lukasz/ lukasz/1.jpg"]);
+        let zrodlo = f.canonicalize().unwrap();
+        assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && jest_plik(&zrodlo, "Parki/2.jpg"));
+        assert!(!jest_plik(&zrodlo, "lukasz/2.jpg") && !jest_plik(&zrodlo, "inny/1.jpg"));
         fs::remove_dir_all(&t).unwrap();
     }
 
