@@ -512,7 +512,11 @@ async function sprawdzSynchro() {
 
 const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
 const tenSam = (a, b) => a.nazwa === b.nazwa && a.tekst === b.tekst;
-const opisZPol = () => ({ nazwa: $("e-nazwa").value.trim(), tekst: $("e-tekst").value.trim() });
+function opisZPol() {
+  const nazwa = $("e-nazwa").value.trim();
+  const { plik } = otwarte.zdjecia[otwarte.i];
+  return { nazwa: nazwa === plik ? "" : nazwa, tekst: $("e-tekst").value.trim() }; // jak w zapisanyOpis()
+}
 
 /** `z.szkic` to opis, którego serwer jeszcze nie potwierdził: w trakcie zapisu albo po błędzie. */
 function pokazStanOpisu(z, wynik) {
