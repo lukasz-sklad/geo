@@ -33,6 +33,11 @@ function komunikat(tekst) {
   $("komunikat").hidden = !tekst;
 }
 
+/** Przy starcie może być kilka komunikatów naraz, więc następny nie zastępuje poprzedniego. */
+function dopisz(tekst) {
+  komunikat([$("komunikat").textContent, tekst].filter(Boolean).join("\n\n"));
+}
+
 // ---- Panel -------------------------------------------------------------------------------------
 
 function miniatura(z, klik) {
@@ -62,6 +67,24 @@ function przelacznik(grupy, nazwa, ikona) {
   return l;
 }
 
+/** Edytor: usuwa z mapy cały folder razem z podfolderami. Listę liczymy dopiero po kliknięciu, bo zdjęć mogą być tysiące. */
+function koszFolderu(nazwa, wybierz) {
+  if (!D.edycja) return [];
+  const b = el("button", { type: "button", className: "kosz", title: "Usuń cały folder z mapy" });
+  b.innerHTML = KOSZ; // stały SVG
+  b.setAttribute("aria-label", `Usuń z mapy cały folder ${nazwa}`);
+  b.addEventListener("click", () => {
+    const zdjecia = wybierz();
+    const pytanie = `Usunąć z mapy cały folder „${nazwa}”? Zdjęć: ${zdjecia.length}. Pliki na dysku zostaną, a folder przywrócisz w „Usunięte”.`;
+    if (confirm(pytanie)) usun(zdjecia.map((z) => z.id), true);
+  });
+  return [b];
+}
+const KOSZ = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>`;
+
+const nazwaFolderu = (z) => (z.pod ? `${z.kat} / ${z.pod}` : z.kat);
+const wFolderze = (z, folder) => `${nazwaFolderu(z)} / `.startsWith(`${folder} / `);
+
 function wierszGrupy(g, nazwa, wszystkie, klasa) {
   const zdjecia = wszystkie.filter((z) => z.lat != null);
   const ile = zdjecia.length === wszystkie.length ? `${zdjecia.length}` : `${zdjecia.length} z ${wszystkie.length}`;
@@ -72,7 +95,12 @@ function wierszGrupy(g, nazwa, wszystkie, klasa) {
     rozwiniete.has(g) ? rozwiniete.delete(g) : rozwiniete.add(g);
     rysujPanel();
   });
-  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b)];
+  const { kat, pod } = wszystkie[0];
+  // „Pozostałe” to zdjęcia leżące wprost w kategorii, więc bez jej podfolderów.
+  const koszWiersza = pod
+    ? koszFolderu(`${kat} / ${pod}`, () => D.zdjecia.filter((z) => wFolderze(z, `${kat} / ${pod}`)))
+    : koszFolderu(klasa === "pod" ? `${kat} / ${nazwa}` : kat, () => wszystkie);
+  const w = [el("div", { className: `wiersz ${klasa}` }, przelacznik([g], nazwa, true), b, ...koszWiersza)];
   if (rozwiniete.has(g)) {
     w.push(
       zdjecia.length
@@ -100,7 +128,7 @@ function rysujPanel() {
       blok.append(...wierszGrupy(`${kat}/`, kat, pod.get(""), "glowna"));
     } else {
       const grupy = nazwy.map((n) => `${kat}/${n}`);
-      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false)));
+      blok.append(el("div", { className: "wiersz glowna" }, przelacznik(grupy, kat, false), ...koszFolderu(kat, () => [...pod.values()].flat())));
       for (const n of nazwy) blok.append(...wierszGrupy(`${kat}/${n}`, n || "Pozostałe", pod.get(n), "pod"));
     }
     return blok;
@@ -166,6 +194,7 @@ function pokazNaMapie(z) {
 function otworz(z) {
   const zdjecia = D.zdjecia.filter((x) => x.lat != null && grupaZdjecia(x) === grupaZdjecia(z));
   const i = zdjecia.indexOf(z);
+  odlozPola();
   otwarte = { zdjecia, i };
   $("foto").src = `zdjecia/${z.id}.jpg`;
   $("foto").alt = z.nazwa;
@@ -181,10 +210,11 @@ function otworz(z) {
     $("e-tekst").value = tekst;
     pokazStanOpisu(z, "");
   }
-  $("kat").textContent = z.pod ? `${z.kat} / ${z.pod}` : z.kat;
+  $("kat").textContent = nazwaFolderu(z);
   $("wsp").textContent = `${z.lat.toFixed(6)}, ${z.lng.toFixed(6)}`;
   $("google").href = `https://www.google.com/maps/search/?api=1&query=${z.lat},${z.lng}`;
   $("cofnij").hidden = !z.reczna;
+  $("usun").hidden = !D.edycja;
   $("strzalki").hidden = zdjecia.length < 2;
   $("ktore").textContent = `${i + 1} z ${zdjecia.length}`;
   $("karta").hidden = false;
@@ -193,6 +223,7 @@ function otworz(z) {
 }
 
 function zamknij() {
+  odlozPola();
   otwarte = null;
   $("karta").hidden = true;
 }
@@ -285,6 +316,7 @@ function bezPozycji() {
 
 function rysujBezPozycji() {
   const lista = bezPozycji();
+  $("usun-wybrane").hidden = !wybrane.size;
   $("bez-pozycji").hidden = lista.length === 0;
   $("ile-bez").textContent = `(${lista.length})`;
   $("podpowiedz").textContent = wybrane.size
@@ -308,13 +340,14 @@ function rysujBezPozycji() {
       if (g === folder) return [b];
       folder = g;
       const ile = lista.filter((x) => grupaZdjecia(x) === g).length;
-      return [el("h3", { textContent: `${z.pod ? `${z.kat} / ${z.pod}` : z.kat} (${ile})` }), b];
+      return [el("h3", { textContent: `${nazwaFolderu(z)} (${ile})` }), b];
     }),
   );
 }
 
 /** Bez przebudowy listy, żeby nie gubić przewinięcia i fokusu. */
 function odswiezWybor(lista) {
+  $("usun-wybrane").hidden = !wybrane.size;
   $("do-ustawienia").querySelectorAll(".mini").forEach((b, i) => b.setAttribute("aria-pressed", wybrane.has(lista[i].id)));
   $("podpowiedz").textContent = wybrane.size
     ? `Zaznaczone: ${wybrane.size}. Kliknij miejsce na mapie.`
@@ -354,8 +387,136 @@ async function zapisz(zdjecia, punkt) {
   rysujPinezki();
 }
 
+/** Usuwa z mapy albo przywraca. Pliki na dysku zostają. */
+async function usun(ids, usun) {
+  try {
+    await kolejkaOpisow; // opis wpisany tuż przed kliknięciem ma się jeszcze zapisać
+    if (D.zdjecia.some((z) => z.szkic && ids.includes(z.id))) throw new Error("jest niezapisany opis. Zapisz go ponownie");
+    const o = await fetch("api/usun", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, usun }),
+    });
+    if (!o.ok && o.status !== 409) throw new Error(await o.text());
+    if (o.status === 409) {
+      komunikat("Zdjęcia zmieniły się od otwarcia edytora, nic nie zmieniono. Odświeżam, spróbuj jeszcze raz…");
+      setTimeout(przeladuj, 2500);
+      return;
+    }
+    // Inne otwarte zdjęcie zostaje, bo w jego polach może być jeszcze niezapisany tekst.
+    if (usun && otwarte && ids.includes(otwarte.zdjecia[otwarte.i].id)) zamknij();
+    const { bladStrony } = await o.json();
+    if (bladStrony) {
+      try {
+        sessionStorage.setItem("ostrzezenie", `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`);
+      } catch {}
+    }
+    przeladuj();
+  } catch (e) {
+    komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} ${ids.length > 1 ? "zdjęć" : "zdjęcia"}: ${e.message}`);
+  }
+}
+
+function rysujPowtorkiIUsuniete() {
+  const poId = new Map(D.zdjecia.map((z) => [z.id, z]));
+  const opisana = (z, klik) => {
+    const m = miniatura(z, klik);
+    m.title = z.sciezka ?? z.nazwa;
+    return m;
+  };
+  $("powtorki").hidden = !D.powtorki.length;
+  $("ile-powtorek").textContent = `(${D.powtorki.length})`;
+  $("pary").replaceChildren(
+    ...D.powtorki.map((para) => el("div", { className: "para" }, ...para.map((id) => opisana(poId.get(id), () => usun([id], true))))),
+  );
+  $("usuniete").hidden = !D.usuniete.length;
+  $("ile-usunietych").textContent = `(${D.usuniete.length})`;
+  // Także foldery nadrzędne, żeby jednym kliknięciem cofnąć usunięcie całej kategorii.
+  const foldery = new Map(); // folder → [zdjęcia razem z podfolderami, zdjęcia wprost w nim]
+  for (const z of [...D.usuniete].sort((a, b) => porownaj(a.nazwa, b.nazwa))) {
+    const czesci = nazwaFolderu(z).split(" / ");
+    for (let i = 1; i <= czesci.length; i++) {
+      const folder = czesci.slice(0, i).join(" / ");
+      if (!foldery.has(folder)) foldery.set(folder, [[], []]);
+      foldery.get(folder)[0].push(z);
+      if (i === czesci.length) foldery.get(folder)[1].push(z);
+    }
+  }
+  // Nadrzędny z jednym podfolderem i bez własnych zdjęć tylko by go powtarzał.
+  const zbedny = (folder) =>
+    !foldery.get(folder)[1].length && [...foldery].some(([f, [r]]) => f.startsWith(`${folder} / `) && r.length === foldery.get(folder)[0].length);
+  $("lista-usunietych").replaceChildren(
+    ...[...foldery.keys()].filter((f) => !zbedny(f)).sort(porownaj).flatMap((nazwa) => {
+      const [zdjecia, wlasne] = foldery.get(nazwa);
+      const b = el("button", { type: "button", className: "przycisk", textContent: "Przywróć folder" });
+      b.setAttribute("aria-label", `Przywróć na mapę cały folder ${nazwa}`);
+      b.addEventListener("click", () => usun(zdjecia.map((z) => z.id), false));
+      return [
+        el("div", { className: "wiersz usuniety" }, el("h3", { textContent: `${nazwa} (${zdjecia.length})` }), b),
+        el("div", { className: "siatka" }, ...wlasne.map((z) => opisana(z, () => usun([z.id], false)))),
+      ];
+    }),
+  );
+}
+
+let przygotowuje = false;
+let napisSerwera; // nowy napis pokazujemy raz, żeby stary nie zakrył wyniku ostatniej próby
+
+async function wyslijStrone() {
+  const zapytaj = async (adres, tresc) => {
+    const o = await fetch(adres, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(tresc) });
+    if (!o.ok) throw new Error(await o.text());
+    return o.json();
+  };
+  przygotowuje = true;
+  $("wyslij").disabled = true;
+  $("wysylka-stan").textContent = "Przygotowuję stronę…";
+  let napis = "Nic nie wysłano.";
+  try {
+    await kolejkaOpisow;
+    if (D.zdjecia.some((z) => z.szkic)) throw new Error("najpierw zapisz opis zdjęcia, który się nie zapisał");
+    const { ile, adres, znak } = await zapytaj("api/przygotuj", {});
+    const pytanie = ile ? `Zdjęć: ${ile}. Każdy zobaczy je pod ${adres}. Wysłać?` : `Na mapie nie ma zdjęć. Wysłać pustą stronę pod ${adres}?`;
+    if (confirm(pytanie)) {
+      await zapytaj("api/wyslij", { znak });
+      napis = "";
+      napisSerwera = undefined;
+    }
+  } catch (e) {
+    napis = `Nie wysłano: ${e.message}`;
+  }
+  przygotowuje = false;
+  $("wyslij").disabled = false;
+  $("wysylka-stan").textContent = napis;
+  if (!napis) sprawdzSynchro();
+}
+
+async function sprawdzSynchro() {
+  let stan;
+  try {
+    stan = await (await fetch("api/synchro")).json();
+  } catch {
+    stan = { blad: "edytor został zamknięty", zmiany: D.zmiany };
+  }
+  $("synchro").hidden = false;
+  $("synchro").classList.toggle("blad", !!stan.blad);
+  $("synchro-stan").textContent = stan.blad
+    ? `Wspólna mapa: ${stan.blad}. Zmiany z tego komputera czekają na wysłanie.`
+    : "Wspólna mapa: połączono.";
+  $("nowe-zmiany").hidden = stan.zmiany === D.zmiany;
+  if (stan.wysylka && !przygotowuje) {
+    $("wyslij").disabled = stan.wysylka.trwa;
+    if (stan.wysylka.napis !== napisSerwera) $("wysylka-stan").textContent = napisSerwera = stan.wysylka.napis;
+  }
+}
+
 const zapisanyOpis = (z) => ({ nazwa: z.nazwa === z.plik ? "" : z.nazwa, tekst: z.tekst });
-const opisZPol = () => ({ nazwa: $("e-nazwa").value.trim(), tekst: $("e-tekst").value.trim() });
+const tenSam = (a, b) => a.nazwa === b.nazwa && a.tekst === b.tekst;
+function opisZPol() {
+  const nazwa = $("e-nazwa").value.trim();
+  const { plik } = otwarte.zdjecia[otwarte.i];
+  return { nazwa: nazwa === plik ? "" : nazwa, tekst: $("e-tekst").value.trim() }; // jak w zapisanyOpis()
+}
 
 /** `z.szkic` to opis, którego serwer jeszcze nie potwierdził: w trakcie zapisu albo po błędzie. */
 function pokazStanOpisu(z, wynik) {
@@ -371,6 +532,7 @@ function zapiszOpis() {
   const z = otwarte.zdjecia[otwarte.i];
   const szkic = opisZPol();
   z.szkic = szkic;
+  zachowajSzkice();
   pokazStanOpisu(z);
   kolejkaOpisow = kolejkaOpisow.then(() => wyslijOpis(z, szkic));
 }
@@ -395,6 +557,7 @@ async function wyslijOpis(z, szkic) {
     if (bladStrony) wynik = `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`;
     Object.assign(z, { nazwa: szkic.nazwa || z.plik, tekst: szkic.tekst });
     if (z.szkic === szkic) delete z.szkic;
+    zachowajSzkice();
   } catch (e) {
     szkic.blad = `Nie zapisano: ${e.message}`;
     komunikat(`Nie zapisano opisu zdjęcia ${z.plik}: ${e.message}`);
@@ -404,43 +567,99 @@ async function wyslijOpis(z, szkic) {
   pokazStanOpisu(z, wynik);
 }
 
-/** Odświeża dane z serwera, a niezapisane opisy przenosi przez odświeżenie. */
-function przeladuj() {
+/** Przed zamknięciem karty bez wyjścia z pola, np. przez odpowiedź serwera w trakcie pisania. */
+function odlozPola() {
+  if (!D.edycja || !otwarte) return;
+  const z = otwarte.zdjecia[otwarte.i];
+  const pola = opisZPol();
+  if (tenSam(pola, z.szkic ?? zapisanyOpis(z))) return;
+  z.szkic = { ...pola, blad: NIEZAPISANY };
+  zachowajSzkice();
+  dopisz(`Opis zdjęcia ${z.plik} nie jest jeszcze zapisany. Otwórz to zdjęcie i zapisz go.`);
+}
+const NIEZAPISANY = "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz.";
+
+let zgubione = []; // niezapisane opisy zdjęć, których nie ma na mapie
+
+/**
+ * Jedyna kopia wszystkich niezapisanych opisów, która przetrwa odświeżenie, razem z tekstem jeszcze w polach.
+ * Opis znika z niej dopiero po zapisie na serwerze albo odrzuceniu. Zwraca false, gdy przeglądarka jej nie przyjęła.
+ */
+function zachowajSzkice() {
   const teraz = otwarte?.zdjecia[otwarte.i];
-  if (teraz) {
-    const [pola, znane] = [opisZPol(), teraz.szkic ?? zapisanyOpis(teraz)];
-    if (pola.nazwa !== znane.nazwa || pola.tekst !== znane.tekst) teraz.szkic = pola; // jeszcze w polu
+  const szkice = zgubione.map((s) => ({ ...s, zgubiony: true }));
+  for (const z of D.zdjecia) {
+    const opis = z === teraz ? opisZPol() : z.szkic;
+    if (opis && (z.szkic || !tenSam(opis, zapisanyOpis(z)))) {
+      szkice.push({ id: z.id, sciezka: z.sciezka, nazwa: opis.nazwa, tekst: opis.tekst });
+    }
   }
-  const szkice = D.zdjecia.filter((z) => z.szkic).map(({ id, sciezka, szkic }) => ({ id, sciezka, ...szkic }));
   try {
-    if (szkice.length) sessionStorage.setItem("szkice", JSON.stringify(szkice));
+    szkice.length ? sessionStorage.setItem("szkice", JSON.stringify(szkice)) : sessionStorage.removeItem("szkice");
+    return true;
   } catch {
-    komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
-    return;
+    return !szkice.length;
   }
-  location.reload();
 }
 
-/** Po ponownym skanie zdjęcie może mieć nowe id, wtedy poznajemy je po miejscu w folderach. */
+/** Odświeża dane z serwera, a niezapisane opisy przenosi przez odświeżenie. */
+function przeladuj() {
+  if (zachowajSzkice()) location.reload();
+  else komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
+}
+
+/**
+ * Po ponownym skanie zdjęcie może mieć nowe id, wtedy poznajemy je po miejscu w folderach.
+ * Opis zdjęcia, którego nie ma na mapie, czeka w menu, aż zdjęcie wróci albo ktoś go odrzuci.
+ */
 function przywrocSzkice() {
   let szkice = [];
   try {
     szkice = JSON.parse(sessionStorage.getItem("szkice")) ?? [];
-    sessionStorage.removeItem("szkice");
   } catch {}
-  const zgubione = [];
   let pierwsze = null;
-  for (const { id, sciezka, nazwa, tekst } of szkice) {
+  let ubylo = false;
+  for (const { zgubiony, ...szkic } of szkice) {
+    const { id, sciezka, nazwa, tekst } = szkic;
     const z = D.zdjecia.find((x) => x.id === id) ?? D.zdjecia.find((x) => x.sciezka === sciezka);
-    if (z?.lat == null) {
-      zgubione.push(`${sciezka}: ${[nazwa, tekst].filter(Boolean).join(", ")}`);
+    if (z && tenSam(szkic, zapisanyOpis(z))) continue; // serwer zdążył go zapisać przed odświeżeniem
+    if (z?.lat == null || z.szkic) {
+      zgubione.push(szkic);
+      ubylo ||= !zgubiony;
       continue;
     }
-    z.szkic = { nazwa, tekst, blad: "Ten opis nie jest jeszcze zapisany. Sprawdź go i zapisz." };
+    z.szkic = { nazwa, tekst, blad: NIEZAPISANY };
     pierwsze ??= z;
   }
   if (pierwsze) otworz(pierwsze);
-  if (zgubione.length) komunikat(`Tych zdjęć nie ma już na mapie, opis nie został zapisany. ${zgubione.join("; ")}`);
+  zachowajSzkice();
+  rysujZgubione();
+  if (ubylo) komunikat("Zdjęcia z niezapisanym opisem nie ma już na mapie. Opis czeka na górze menu.");
+}
+
+function rysujZgubione() {
+  $("zgubione").hidden = !zgubione.length;
+  $("lista-zgubionych").replaceChildren(
+    ...zgubione.map((szkic) => {
+      const b = el("button", { type: "button", className: "przycisk", textContent: "Odrzuć opis" });
+      b.setAttribute("aria-label", `Odrzuć niezapisany opis zdjęcia ${szkic.sciezka}`);
+      b.addEventListener("click", () => {
+        if (!confirm(`Odrzucić niezapisany opis zdjęcia ${szkic.sciezka}? Nie da się go odzyskać.`)) return;
+        const poprzednie = zgubione;
+        zgubione = zgubione.filter((s) => s !== szkic);
+        if (zachowajSzkice()) return rysujZgubione();
+        zgubione = poprzednie;
+        komunikat("Nie udało się odrzucić opisu. Spróbuj jeszcze raz.");
+      });
+      return el(
+        "div",
+        { className: "zgubiony" },
+        el("h3", { textContent: szkic.sciezka }),
+        el("p", { textContent: [szkic.nazwa, szkic.tekst].filter(Boolean).join("\n") }),
+        b,
+      );
+    }),
+  );
 }
 
 // ---- Start -------------------------------------------------------------------------------------
@@ -461,11 +680,16 @@ window.startMapy = () => {
   rysujPinezki();
   dopasujWidok();
 };
-window.gm_authFailure = () => komunikat("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
+window.gm_authFailure = () => dopisz("Google odrzucił klucz mapy. Sprawdź klucz i dozwolone adresy strony.");
 
 D.zdjecia.sort(porownajNazwy);
-document.title = D.tytul;
+document.title = D.edycja ? "Konfigurator Mapy" : D.tytul;
+if (D.edycja) {
+  $("wersja").hidden = false;
+  $("wersja").textContent = `Geo-mapa ${D.wersja}`;
+}
 $("tytul").textContent = D.tytul;
+$("edycja").addEventListener("input", zachowajSzkice); // zwykłe odświeżenie w trakcie pisania
 $("edycja").addEventListener("change", zapiszOpis);
 $("edycja").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -485,10 +709,27 @@ uruchomUchwyt();
 if (pamiec() > 0) wysokosc = pamiec();
 rysujPanel();
 if (wysokosc !== null) ograniczWysokosc(wysokosc);
-if (D.edycja) przywrocSzkice();
+if (D.edycja) {
+  przywrocSzkice();
+  rysujPowtorkiIUsuniete();
+  try {
+    const ostrzezenie = sessionStorage.getItem("ostrzezenie"); // sprzed odświeżenia po usunięciu zdjęć
+    sessionStorage.removeItem("ostrzezenie");
+    if (ostrzezenie) dopisz(ostrzezenie);
+  } catch {}
+  $("usun").addEventListener("click", () => usun([otwarte.zdjecia[otwarte.i].id], true));
+  $("usun-wybrane").addEventListener("click", () => usun([...wybrane], true));
+  $("nowe-zmiany").addEventListener("click", przeladuj);
+}
+if (D.zmiany !== undefined) {
+  $("wysylka").hidden = false;
+  $("wyslij").addEventListener("click", wyslijStrone);
+  sprawdzSynchro();
+  setInterval(sprawdzSynchro, 4000);
+}
 
 const parametry = new URLSearchParams({ callback: "startMapy", language: "pl", region: "PL", loading: "async" });
 if (D.klucz) parametry.set("key", D.klucz);
 const skrypt = el("script", { src: `https://maps.googleapis.com/maps/api/js?${parametry}`, async: true });
-skrypt.addEventListener("error", () => komunikat("Nie udało się wczytać Map Google. Sprawdź połączenie z internetem."));
+skrypt.addEventListener("error", () => dopisz("Nie udało się wczytać Map Google. Sprawdź połączenie z internetem."));
 document.head.append(skrypt);

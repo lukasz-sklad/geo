@@ -1,7 +1,7 @@
 //! Pliki folderu mapy: `stan.json` (zdjęcia, pozycje, kolory) i `ustawienia.json` (edytuje użytkownik).
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +20,7 @@ impl Punkt {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Zdjecie {
     /// Początek SHA-256 treści pliku.
     pub id: String,
@@ -33,6 +33,23 @@ pub struct Zdjecie {
     pub rozmiar: u64,
     /// Nanosekundy od 1970 (wcześniej: ujemne). `None`: system nie podał czasu, plik zawsze czytamy od nowa.
     pub zmieniony: Option<i64>,
+    /// Skrót wyglądu: podobny dla tego samego zdjęcia w innym rozmiarze albo jakości.
+    #[serde(default)]
+    pub odcisk: Option<u64>,
+}
+
+/// Plik z folderu na tym komputerze (wspólna mapa ma też zdjęcia, których tu nie ma).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Lokalny {
+    pub id: String,
+    pub rozmiar: u64,
+    pub zmieniony: Option<i64>,
+}
+
+impl Lokalny {
+    pub fn wpis(z: &Zdjecie) -> (String, Self) {
+        (z.sciezka.clone(), Lokalny { id: z.id.clone(), rozmiar: z.rozmiar, zmieniony: z.zmieniony })
+    }
 }
 
 impl Zdjecie {
@@ -45,7 +62,7 @@ impl Zdjecie {
 }
 
 /// To, co użytkownik wpisał sam: pozycja, nazwa i tekst. Zostaje także wtedy, gdy zdjęcia chwilowo nie ma w folderze.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Reczna {
     pub id: String,
     pub sciezka: String,
@@ -58,6 +75,12 @@ pub struct Reczna {
     pub tekst: String,
 }
 
+impl Reczna {
+    pub fn pusta(&self) -> bool {
+        self.punkt.is_none() && self.nazwa.is_empty() && self.tekst.is_empty()
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Stan {
     /// Pełna ścieżka folderu zdjęć, z którego powstała mapa. Nie trafia na stronę.
@@ -67,6 +90,12 @@ pub struct Stan {
     pub reczne: Vec<Reczna>,
     /// Kolor grupy `kategoria/podkategoria`; raz nadany nie zmienia się po dołożeniu folderów.
     pub kolory: BTreeMap<String, String>,
+    /// Usunięte przyciskiem w edytorze; kolejny skan ich nie przywraca.
+    #[serde(default)]
+    pub usuniete: Vec<Zdjecie>,
+    /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
+    #[serde(default)]
+    pub tutaj: BTreeMap<String, Lokalny>,
 }
 
 impl Stan {
@@ -105,9 +134,63 @@ impl Stan {
         let (nazwa, tekst) = stary.as_ref().map_or_else(Default::default, |r| (r.nazwa.clone(), r.tekst.clone()));
         let mut r = Reczna { id: z.id, sciezka: z.sciezka, czas: z.czas, punkt: stary.and_then(|r| r.punkt), nazwa, tekst };
         zmiana(&mut r);
-        if r.punkt.is_some() || !r.nazwa.is_empty() || !r.tekst.is_empty() {
+        if !r.pusta() {
             self.reczne.push(r);
         }
+    }
+
+    pub fn usun(&mut self, ids: &[String], usun: bool) {
+        let (z, na) = if usun { (&mut self.zdjecia, &mut self.usuniete) } else { (&mut self.usuniete, &mut self.zdjecia) };
+        let (przeniesione, zostaja) = std::mem::take(z).into_iter().partition(|x| ids.contains(&x.id));
+        *z = zostaja;
+        na.extend::<Vec<_>>(przeniesione);
+        self.zdjecia.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
+    }
+
+    /// Pary, które wyglądają na to samo zdjęcie w innym rozmiarze lub jakości. Tylko podpowiedź dla człowieka.
+    pub fn powtorki(&self) -> Vec<[&str; 2]> {
+        let z: Vec<_> = self.zdjecia.iter().filter_map(|z| Some((z, z.odcisk?))).collect();
+        let inny_czas = |a: &Zdjecie, b: &Zdjecie| a.czas.is_some() && b.czas.is_some() && a.czas != b.czas;
+        let mut pary = Vec::new();
+        for (i, (a, x)) in z.iter().enumerate() {
+            pary.extend(z[i + 1..].iter().filter(|(b, y)| (x ^ y).count_ones() <= 3 && !inny_czas(a, b)).map(|(b, _)| [&*a.id, &*b.id]));
+        }
+        pary
+    }
+
+    /// Wspólna mapa: skan dokłada zdjęcia z folderu tego komputera i niczego nie usuwa. Zwraca liczbę nowych i pominiętych.
+    pub fn doloz(&mut self, zrodlo: &Path, lista: Vec<Zdjecie>) -> (usize, usize) {
+        let (mut nowe, mut pominiete) = (0, 0);
+        let to_samo_zrodlo = self.zrodlo.as_ref().is_none_or(|z| z == zrodlo);
+        let tutaj = lista.iter().map(Lokalny::wpis).collect();
+        let w_folderze: HashSet<String> = lista.iter().map(|z| z.id.clone()).collect();
+        for z in lista {
+            if self.usuniete.iter().any(|x| x.id == z.id) {
+                pominiete += 1;
+            } else if let Some(x) = self.zdjecia.iter_mut().find(|x| x.id == z.id) {
+                x.odcisk = x.odcisk.or(z.odcisk);
+                // Kategorię zmienia tylko przeniesienie pliku tam, skąd zdjęcie trafiło na mapę.
+                let stad = to_samo_zrodlo && self.tutaj.get(&x.sciezka).is_some_and(|l| l.id == z.id);
+                if x.sciezka != z.sciezka && stad && !zrodlo.join(&x.sciezka).exists() {
+                    *x = Zdjecie { odcisk: x.odcisk, ..z };
+                }
+            } else {
+                // Ten sam plik zapisany od nowa, np. po poprawkach w Lightroomie, zastępuje poprzednią wersję.
+                // Tylko nasz: ta sama ścieżka i czas na innym komputerze to może być inne zdjęcie.
+                let nasza = |x: &Zdjecie| to_samo_zrodlo && self.tutaj.get(&x.sciezka).is_some_and(|l| l.id == x.id);
+                let ta_sama = |x: &Zdjecie| x.sciezka == z.sciezka && x.czas.is_some() && x.czas == z.czas;
+                let stara = |x: &&Zdjecie| ta_sama(x) && nasza(x) && !w_folderze.contains(&x.id);
+                if let Some(id) = self.zdjecia.iter().find(stara).map(|x| x.id.clone()) {
+                    self.usun(&[id], true);
+                } else {
+                    nowe += 1;
+                }
+                self.zdjecia.push(z);
+            }
+        }
+        self.tutaj = tutaj;
+        self.zdjecia.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
+        (nowe, pominiete)
     }
 
     /// Nazwa do pokazania: wpisana albo nazwa pliku.
@@ -149,7 +232,7 @@ fn pasuje_po_eksporcie(r: &Reczna, z: &Zdjecie) -> bool {
     r.czas.is_some() && r.czas == z.czas && r.sciezka == z.sciezka
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ustawienia {
     pub tytul: String,
@@ -160,7 +243,7 @@ pub struct Ustawienia {
     pub projekt_firebase: String,
 }
 
-fn czytaj<T: DeserializeOwned>(p: &Path) -> Result<T, String> {
+pub fn czytaj<T: DeserializeOwned>(p: &Path) -> Result<T, String> {
     let t = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
     serde_json::from_slice(&t).map_err(|e| format!("{}: {e}", p.display()))
 }
@@ -192,11 +275,15 @@ pub fn zapisz(mapa: &Path, s: &Stan) -> Result<(), String> {
     zapisz_plik(&mapa.join("stan.json"), &serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?)
 }
 
+pub fn zapisz_ustawienia(mapa: &Path, u: &Ustawienia) -> Result<(), String> {
+    zapisz_plik(&mapa.join("ustawienia.json"), &serde_json::to_vec_pretty(u).map_err(|e| e.to_string())?)
+}
+
 pub fn ustawienia(mapa: &Path) -> Result<Ustawienia, String> {
     let p = mapa.join("ustawienia.json");
     if !p.exists() {
         let u = Ustawienia { tytul: "Mapa zdjęć".into(), ..Default::default() };
-        zapisz_plik(&p, &serde_json::to_vec_pretty(&u).map_err(|e| e.to_string())?)?;
+        zapisz_ustawienia(mapa, &u)?;
     }
     czytaj(&p)
 }
@@ -215,6 +302,7 @@ mod tests {
             gps: Punkt::poprawny(50.0, 19.0),
             rozmiar: 1,
             zmieniony: Some(1),
+            odcisk: None,
         }
     }
 

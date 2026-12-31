@@ -16,9 +16,15 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 .wiersz svg { width: 18px; height: 24px; flex: none; }
 .glowna { font-weight: 600; }
 .pod { padding-left: 14px; }
-.rozwin { flex: none; white-space: nowrap; min-width: 44px; padding: 4px 6px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
+.rozwin { flex: none; white-space: nowrap; min-width: 40px; padding: 4px 2px; color: var(--cichy); border-radius: 6px; font-variant-numeric: tabular-nums; }
 .rozwin::after { content: " ▸"; }
 .rozwin[aria-expanded="true"]::after { content: " ▾"; }
+.kosz { flex: none; margin: 0 -6px; padding: 6px; border-radius: 6px; color: var(--cichy); line-height: 0; }
+.wiersz .kosz svg { width: 18px; height: 18px; }
+.kosz:hover { background: #2c2c2c; color: #ffb4a9; }
+.usuniety { justify-content: space-between; margin-top: 8px; }
+.usuniety h3 { margin: 0; font-size: .9375rem; overflow-wrap: anywhere; }
+.usuniety button { flex: none; font-size: .875rem; padding: 4px 10px; }
 .rozwin:hover { background: #2c2c2c; }
 .siatka, #do-ustawienia { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px 0; }
 .mini { padding: 0; border-radius: 6px; overflow: hidden; aspect-ratio: 1; border: 3px solid transparent; }
@@ -28,12 +34,21 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 #bez-pozycji { border-top: 1px solid var(--linia); padding-top: 12px; }
 #pobierz { border-top: 1px solid var(--linia); margin: 0; padding: 12px 0; font-size: .875rem; color: var(--cichy); }
 #pobierz a { display: inline-block; padding: 4px 6px; }
+#wysylka { margin: 0 0 12px; font-size: .875rem; }
+#synchro, details { border-top: 1px solid var(--linia); margin: 0; padding: 12px 0; font-size: .875rem; }
+#synchro.blad { color: #ffb4a9; }
+summary { cursor: pointer; font-weight: 600; font-size: 1rem; }
+.para { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 0; }
+#zgubione { border-top: 1px solid var(--linia); padding: 12px 0; }
+.zgubiony { margin-top: 10px; font-size: .875rem; overflow-wrap: anywhere; }
+.zgubiony h3 { margin: 0; font-size: inherit; }
+.zgubiony p { margin: 4px 0 8px; white-space: pre-line; }
 .pusto, #podpowiedz { color: var(--cichy); font-size: .875rem; margin: 6px 0; }
 
 main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
 #mapa { flex: 1; min-height: 0; background: #dfe5df; }
-#komunikat { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000d; max-width: 90%; }
-#karta { flex: none; height: var(--karta); display: flex; gap: 16px; padding: 12px; position: relative; border-top: 1px solid var(--linia); }
+#komunikat { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 8px; background: #000d; max-width: 90%; white-space: pre-line; }
+#karta { flex: none; height: var(--karta); display: flex; gap: 12px; padding: 12px; position: relative; border-top: 1px solid var(--linia); }
 /* Szerszy niż widoczna kreska, żeby dało się go złapać palcem. */
 #uchwyt { position: absolute; z-index: 1; left: 0; right: 0; top: -9px; height: 18px; cursor: ns-resize; touch-action: none; }
 #uchwyt::before { content: ""; position: absolute; left: 50%; top: 6px; width: 64px; height: 6px; margin-left: -32px; border-radius: 3px; background: #8a8a8a; box-shadow: 0 0 0 2px var(--tlo); }
@@ -41,7 +56,7 @@ main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; 
 #pelne { flex: 0 1 auto; min-width: 0; }
 /* Wysokość wprost z okna: opis stoi wtedy tuż przy zdjęciu, także na bardzo szerokim ekranie. */
 #foto { display: block; height: calc(var(--karta) - 25px); max-width: 100%; object-fit: contain; border-radius: 8px; }
-#opis { flex: 1 1 240px; min-width: 210px; max-width: 480px; overflow-y: auto; padding-right: 4px; }
+#opis { flex: 1 1 240px; min-width: 210px; max-width: 480px; overflow-y: auto; padding: 0 4px; }
 #nazwa { padding-right: 40px; }
 #opis #tekst { color: var(--tekst); white-space: pre-line; overflow-wrap: anywhere; }
 #edycja { display: flex; flex-wrap: wrap; gap: 8px 12px; }
@@ -49,7 +64,7 @@ main { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; 
 #edycja input, #edycja textarea { display: block; width: 100%; font: inherit; font-size: 1rem; color: var(--tekst); background: #2a2a2a; border: 1px solid var(--linia); border-radius: 6px; padding: 6px 8px; resize: vertical; }
 #zapisano { flex-basis: 100%; min-height: 1.4em; font-size: .875rem; color: var(--cichy); }
 #opis p { margin: 6px 0; color: var(--cichy); }
-#akcje button, #strzalki button, #ponow { border: 1px solid var(--linia); border-radius: 6px; padding: 6px 12px; color: var(--tekst); }
+#akcje button, #strzalki button, #ponow, #nowe-zmiany, .przycisk { border: 1px solid var(--linia); border-radius: 6px; padding: 6px 12px; color: var(--tekst); }
 #akcje button { display: block; margin-top: 8px; }
 #zamknij { position: absolute; top: 6px; right: 8px; font-size: 1.6rem; line-height: 1; width: 40px; height: 40px; }
 

@@ -1,7 +1,7 @@
 //! Przegląd folderów, odczyt EXIF i miniatury.
 
 use crate::stan::{self, Punkt, Stan, Zdjecie};
-use crate::strona;
+use crate::{strona, wspolna};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader};
 use rayon::prelude::*;
@@ -37,7 +37,8 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     }
     let s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
 
-    if let Some(stare) = s.zrodlo.as_ref().filter(|z| **z != zrodlo && !zgody.nowe_zrodlo) {
+    let wspolna = wspolna::jest(mapa); // każdy dokłada ze swojego folderu, a nawet z kilku po kolei
+    if let Some(stare) = s.zrodlo.as_ref().filter(|z| !wspolna && **z != zrodlo && !zgody.nowe_zrodlo) {
         return Err(format!(
             "mapa {} powstała z folderu {}. Podaj inny folder mapy, a jeśli zdjęcia zostały przeniesione, dodaj --nowe-zrodlo",
             mapa.display(),
@@ -48,7 +49,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     let mut pliki = Vec::new();
     zbierz(&zrodlo, &mut pliki)?;
     pliki.sort();
-    if pliki.is_empty() && !zgody.wyczysc {
+    if pliki.is_empty() && (wspolna || !zgody.wyczysc) {
         return Err(format!(
             "brak zdjęć JPG, PNG ani WebP w {} – mapa bez zmian. Żeby ją wyczyścić, użyj skanuj z --wyczysc",
             zrodlo.display()
@@ -59,8 +60,10 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     }
 
     // Inny folder może mieć plik o tej samej nazwie, rozmiarze i czasie, więc jego zdjęcia czytamy od nowa.
+    // Usunięte też są znane, więc ponowny skan nie liczy ich jako nowe. Pierwsze, żeby nie zasłoniły zdjęcia z mapy.
     let to_samo_zrodlo = s.zrodlo.as_ref().is_none_or(|z| *z == zrodlo);
-    let znane: HashMap<&str, &Zdjecie> = s.zdjecia.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
+    let tutejsze = if wspolna { z_tego_komputera(&s) } else { s.usuniete.iter().chain(&s.zdjecia).cloned().collect() };
+    let znane: HashMap<&str, &Zdjecie> = tutejsze.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
     let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
 
     let mut nowe = 0;
@@ -99,9 +102,20 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     let ubylo = s.zdjecia.iter().filter(|z| !widziane.contains_key(&z.id)).count();
     // Stan jeszcze raz z dysku: w trakcie przetwarzania edytor mógł zapisać nowe pozycje.
     let _blokada = stan::zablokuj(mapa)?;
-    let mut s = if mapa.join("stan.json").exists() { stan::wczytaj(mapa)? } else { Stan::default() };
+    let mut s = if mapa.join("stan.json").exists() { wspolna::stan_do_zmiany(mapa)? } else { Stan::default() };
+    let mut ubylo = ubylo;
+    if wspolna {
+        let pominiete;
+        (nowe, pominiete) = s.doloz(&zrodlo, lista);
+        ubylo = 0;
+        if pominiete > 0 {
+            println!("Pominięte, bo wcześniej usunięte z mapy: {pominiete}");
+        }
+    } else {
+        lista.retain(|z| !s.usuniete.iter().any(|u| u.id == z.id));
+        s.zdjecia = lista;
+    }
     s.zrodlo = Some(zrodlo);
-    s.zdjecia = lista;
     s.odswiez_reczne();
     s.nadaj_kolory();
     stan::zapisz(mapa, &s)?;
@@ -114,6 +128,19 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         println!("Pozycje ustawisz przez: geo-mapa edytuj {}", mapa.display());
     }
     Ok(())
+}
+
+/// Zdjęcia z folderu tego komputera, tak jak widział je poprzedni skan.
+fn z_tego_komputera(s: &Stan) -> Vec<Zdjecie> {
+    let na_mapie: HashMap<&str, &Zdjecie> = s.usuniete.iter().chain(&s.zdjecia).map(|z| (z.id.as_str(), z)).collect();
+    let mut lista = Vec::new();
+    for (sciezka, l) in &s.tutaj {
+        let Some(z) = na_mapie.get(l.id.as_str()) else { continue };
+        let (kategoria, podkategoria) = kategorie(sciezka);
+        let (sciezka, rozmiar, zmieniony) = (sciezka.clone(), l.rozmiar, l.zmieniony);
+        lista.push(Zdjecie { sciezka, kategoria, podkategoria, rozmiar, zmieniony, ..(*z).clone() });
+    }
+    lista
 }
 
 fn zbierz(folder: &Path, pliki: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -153,11 +180,11 @@ fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
     Ok(p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
-fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
+pub fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
     mapa.join("obrazy").join(wersja).join(format!("{id}.jpg"))
 }
 
-fn gotowe(mapa: &Path, id: &str) -> bool {
+pub fn gotowe(mapa: &Path, id: &str) -> bool {
     WERSJE.iter().all(|(w, ..)| obraz(mapa, id, w).exists())
 }
 
@@ -171,7 +198,7 @@ fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdj
 
     if let Some(z) = znane.get(sciezka.as_str()) {
         if z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(mapa, &z.id) {
-            return Ok(((*z).clone(), false));
+            return Ok((Zdjecie { odcisk: z.odcisk.or_else(|| odcisk(mapa, &z.id)), ..(*z).clone() }, false));
         }
     }
 
@@ -186,7 +213,15 @@ fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdj
     }
     let (gps, czas) = exif_dane(&bajty);
     let (kategoria, podkategoria) = kategorie(&sciezka);
-    Ok((Zdjecie { id, sciezka, kategoria, podkategoria, czas, gps, rozmiar: meta.len(), zmieniony }, nowe))
+    let odcisk = odcisk(mapa, &id);
+    Ok((Zdjecie { id, sciezka, kategoria, podkategoria, czas, gps, rozmiar: meta.len(), zmieniony, odcisk }, nowe))
+}
+
+/// dHash: czy kolejne punkty obrazka 9×8 w szarości jaśnieją. Zmiana rozmiaru i jakości prawie go nie rusza.
+fn odcisk(mapa: &Path, id: &str) -> Option<u64> {
+    let maly = image::open(obraz(mapa, id, "miniatury")).ok()?.resize_exact(9, 8, image::imageops::FilterType::Triangle).to_luma8();
+    let bity = (0..8).flat_map(|y| (0..8).map(move |x| (x, y)));
+    Some(bity.fold(0, |o, (x, y)| (o << 1) | u64::from(maly.get_pixel(x, y)[0] < maly.get_pixel(x + 1, y)[0])))
 }
 
 fn dekoduj(bajty: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>), String> {
@@ -293,6 +328,20 @@ mod tests {
         skanuj(&a, &mapa).unwrap();
         assert_eq!((stan::wczytaj(&mapa).unwrap().zdjecia.len(), ile()), (2, 1));
         fs::write(a.join("Ławki/1.jpg"), dobre).unwrap();
+
+        // Usunięte zdjęcie zastąpione innym pod tą samą nazwą: uszkodzenie nowego pliku też go nie zdejmuje.
+        let c = (t.join("c"), t.join("mapa-c"));
+        obrazek(&c.0.join("A/x.jpg"), 30);
+        skanuj(&c.0, &c.1).unwrap();
+        let mut s = stan::wczytaj(&c.1).unwrap();
+        s.usun(&[s.zdjecia[0].id.clone()], true);
+        stan::zapisz(&c.1, &s).unwrap();
+        obrazek(&c.0.join("A/x.jpg"), 220);
+        obrazek(&c.0.join("A/y.jpg"), 120);
+        skanuj(&c.0, &c.1).unwrap();
+        fs::write(c.0.join("A/x.jpg"), "uszkodzone").unwrap();
+        skanuj(&c.0, &c.1).unwrap();
+        assert_eq!(stan::wczytaj(&c.1).unwrap().zdjecia.len(), 2);
 
         // Ta sama nazwa, rozmiar i czas w innym folderze to nadal inne zdjęcie.
         let czas = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);

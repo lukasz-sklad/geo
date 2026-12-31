@@ -1,2 +1,5 @@
 /target
 /mapy
+dostep*.json
+# Gotowe paczki z plikiem dostępu. Nigdy do repozytorium.
+/pub/

@@ -28,6 +28,11 @@ W `mapy/<nazwa>`:
 W edytorze kliknij pinezkę albo miniaturę zdjęcia, które jest już na mapie. Obok zdjęcia wpisujesz nazwę i tekst;
 zapisują się po wyjściu z pola. Bez nazwy widać nazwę pliku.
 
+## Wersje
+
+Każda paczka przekazana komuś ma następny numer: `v2027.1`, `v2027.2` itd. Zmienia się go w `version` w `Cargo.toml`
+(`2027.2.0` to `v2027.2`). Numer widać w nazwie paczki, w oknie Terminala i na dole menu edytora, a na stronie klienta nie.
+
 ## Mac
 
 Rozpakuj `Geo-mapa-mac.zip` i kliknij dwukrotnie `Geo-mapa.command`. Wybierasz folder ze zdjęciami, a program robi mapę
@@ -42,6 +47,23 @@ Dołóż foldery do folderu zdjęć i uruchom `skanuj` z tym samym folderem mapy
 pliki. Zdjęcia usunięte z folderu znikają ze strony (pusty folder wymaga `skanuj … --wyczysc`).
 Po przeniesieniu całego folderu zdjęć dodaj `--nowe-zrodlo`. Ręczne pozycje i kolory zostają, także po przeniesieniu pliku
 i po ponownym eksporcie z Lightrooma pod tą samą nazwą.
+
+## Wspólna mapa
+
+Kilka osób może pracować nad jedną mapą. Dane i zmniejszone zdjęcia leżą w prywatnym wiadrze Google Cloud Storage,
+a oryginały zostają u osoby, która je dodała.
+
+1. Załóż wiadro bez dostępu publicznego, z włączonym wersjonowaniem (historia zmian).
+2. Komputer z mapą: `geo-mapa wspolna <wiadro> <folder-mapy>`.
+3. Każdy następny: `geo-mapa wspolna <wiadro>`. Pobiera zdjęcia, pozycje, opisy i ustawienia do `~/Geo-mapa/Wspolna`.
+
+Dostęp daje plik `dostep.json` obok programu albo w `~/Geo-mapa/dostep/`: klucz konta technicznego z rolą
+`roles/storage.objectUser` tylko na tym wiadrze i polem `wiadro` z jego nazwą. Żeby mógł też wysyłać stronę, dostaje własną
+rolę z uprawnieniami `firebasehosting.sites.get` i `firebasehosting.sites.update`; wtedy Node.js nie jest potrzebny. Nowy komputer z takim plikiem sam dołącza
+do mapy. Bez pliku program używa `gcloud auth login`. Pliku nie wolno udostępniać ani dodawać do repozytorium. Edytor synchronizuje się po każdej zmianie
+i co 20 sekund. Ten sam plik dodany przez dwie osoby trafia na mapę raz, podobne zdjęcia pokazuje „Możliwe powtórki”.
+Gdy obie osoby zmienią to samo pole tego samego zdjęcia, zostaje późniejsza zmiana. Zniknięcie pliku z dysku niczego
+nie usuwa ze wspólnej mapy, robi to dopiero „Usuń zdjęcie z mapy” albo kosz przy folderze i można to cofnąć w „Usunięte”.
 
 ## Strona w internecie
 
