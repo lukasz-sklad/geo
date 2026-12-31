@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "geo-mapa"
-version = "2027.10.0"
+version = "2027.11.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
