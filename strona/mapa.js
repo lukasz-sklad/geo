@@ -411,6 +411,7 @@ async function zmienKosz(adres, tresc, czynnosc) {
   const { ids, usun } = tresc;
   try {
     await kolejkaOpisow; // opis wpisany tuż przed kliknięciem ma się jeszcze zapisać
+    await zapisaneZamazania();
     if (D.zdjecia.some((z) => z.szkic && ids.includes(z.id))) throw new Error("jest niezapisany opis. Zapisz go ponownie");
     const o = await fetch(adres, {
       method: "POST",
@@ -503,7 +504,13 @@ async function wyslijStrone() {
   let napis = "Nic nie wysłano.";
   try {
     await kolejkaOpisow;
+    await zapisaneZamazania();
     if (D.zdjecia.some((z) => z.szkic)) throw new Error("najpierw zapisz opis zdjęcia, który się nie zapisał");
+    if (bladZamazania) {
+      const blad = bladZamazania;
+      bladZamazania = ""; // następne kliknięcie wysyła mimo to
+      throw new Error(`${blad}. Sprawdź to zdjęcie`);
+    }
     const { ile, adres, znak } = await zapytaj("api/przygotuj", {});
     const pytanie = ile ? `Zdjęć: ${ile}. Każdy zobaczy je pod ${adres}. Wysłać?` : `Na mapie nie ma zdjęć. Wysłać pustą stronę pod ${adres}?`;
     if (confirm(pytanie)) {
@@ -632,7 +639,13 @@ function zachowajSzkice() {
 }
 
 /** Odświeża dane z serwera, a niezapisane opisy przenosi przez odświeżenie. */
-function przeladuj() {
+async function przeladuj() {
+  await zapisaneZamazania();
+  if (bladZamazania) {
+    try {
+      sessionStorage.setItem("ostrzezenie", bladZamazania);
+    } catch {}
+  }
   if (zachowajSzkice()) location.reload();
   else komunikat("Nie zapisano opisu. Skopiuj go, a potem odśwież stronę.");
 }
@@ -695,6 +708,13 @@ function rysujZgubione() {
 
 let okno = null; // { zdjecia, i }
 let kolejkaZamazan = Promise.resolve();
+let czekaZamazan = 0; // zapisy, na które serwer jeszcze nie odpowiedział
+let bladZamazania = ""; // z ostatniej serii zapisów, żeby następny udany go nie zakrył
+
+/** Czeka też na zapisy dodane w trakcie czekania. */
+async function zapisaneZamazania() {
+  while (czekaZamazan) await kolejkaZamazan;
+}
 
 async function wyslijJson(adres, tresc) {
   const o = await fetch(adres, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(tresc) });
@@ -725,7 +745,7 @@ function rysujOkno() {
   $("okno-foto").alt = z.nazwa;
   $("plotno").classList.toggle("rysuje", !podglad);
   $("okno-pomoc").style.visibility = podglad ? "hidden" : "visible"; // bez przesuwania zdjęcia
-  $("pola").replaceChildren(...(podglad ? [] : (z.pola ?? []).map((p) => ramka(p, () => zapiszPola(z, (z.pola ?? []).filter((x) => x !== p))))));
+  $("pola").replaceChildren(...(podglad ? [] : (z.pola ?? []).map((p) => ramka(p, () => zmienZamazanie(z, { usun: [p] })))));
   if (podglad && z.czeka) $("okno-stan").textContent = "To zdjęcie czeka na sprawdzenie, klient jeszcze go nie zobaczy.";
 }
 
@@ -746,48 +766,58 @@ function dopasujPlotno() {
   Object.assign($("okno-foto").style, { width: `${w * skala}px`, height: `${h * skala}px` });
 }
 
-/** Kolejno, żeby szybkie poprawki nie wyprzedziły się w drodze. Po błędzie wraca to, co jest zapisane. */
-function zmienZamazanie(z, zmiana) {
-  const przed = z.zapisane ?? { pola: z.pola, tryb: z.tryb };
-  z.zapisane = przed;
-  Object.assign(z, zmiana);
-  $("okno-stan").textContent = "Zapisuję…";
-  rysujOkno();
-  kolejkaZamazan = kolejkaZamazan.then(async () => {
-    try {
-      const { bladStrony, obraz, czeka, tryb, pola } = await wyslijJson("api/zamaz", { id: z.id, ...zmiana });
-      z.zapisane = { pola, tryb };
-      Object.assign(z, { obraz: obraz ?? undefined, czeka });
-      if (zmiana.pola) z.tryb = tryb; // zaznaczenie pola mogło włączyć zamazywanie
-      $("okno-stan").textContent = bladStrony ? `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}` : "Zapisano";
-    } catch (e) {
-      Object.assign(z, z.zapisane);
-      $("okno-stan").textContent = `Nie zapisano: ${e.message}`;
+const tePola = (a, b) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+
+/** Stan potwierdzony przez serwer i na nim zmiany, które jeszcze do niego idą. */
+function przeliczZamazanie(z) {
+  Object.assign(z, z.potwierdzone);
+  for (const { dodaj, usun, tryb } of z.wDrodze) {
+    if (usun) z.pola = (z.pola ?? []).filter((p) => !usun.some((u) => tePola(u, p)));
+    if (dodaj) {
+      z.pola = [...(z.pola ?? []), ...dodaj];
+      if (z.tryb === "nie" || (z.tryb === "ogolny" && !D.zamazuj)) z.tryb = "tak"; // tak samo robi serwer
     }
+    z.tryb = tryb ?? z.tryb;
+  }
+}
+
+/**
+ * Wysyła samą zmianę, a nie całą listę pól, bo program albo druga osoba mogli w międzyczasie zaznaczyć coś jeszcze.
+ * Po kolei, żeby szybkie poprawki się nie wyprzedziły. Działa też po zamknięciu okna.
+ */
+function zmienZamazanie(z, zmiana) {
+  z.potwierdzone ??= { pola: z.pola, tryb: z.tryb, obraz: z.obraz, czeka: z.czeka };
+  z.wDrodze ??= [];
+  z.wDrodze.push(zmiana);
+  if (!czekaZamazan) bladZamazania = "";
+  czekaZamazan++;
+  $("okno-stan").textContent = zmiana.szukaj ? "Szukam twarzy i tablic…" : "Zapisuję…";
+  przeliczZamazanie(z);
+  if (okno) rysujOkno();
+  kolejkaZamazan = kolejkaZamazan.then(async () => {
+    let wynik;
+    try {
+      const { bladStrony, znalezione, obraz, ...reszta } = await wyslijJson("api/zamaz", { id: z.id, ...zmiana });
+      z.potwierdzone = { ...reszta, obraz: obraz ?? undefined };
+      if (zmiana.szukaj) wynik = znalezione ? `Zaznaczone nowe miejsca: ${znalezione}.` : "Nie znalazłem nic nowego.";
+      else wynik = znalezione ? `Zapisano. Program zaznaczył też znalezione miejsca: ${znalezione}.` : "Zapisano";
+      if (bladStrony) bladZamazania = `Zapisano, ale nie udało się przebudować strony do wysłania: ${bladStrony}`;
+    } catch (e) {
+      bladZamazania = `Nie zapisano zamazywania zdjęcia ${z.nazwa}: ${e.message}`;
+      if (!okno) dopisz(bladZamazania);
+    }
+    z.wDrodze = z.wDrodze.filter((x) => x !== zmiana);
+    czekaZamazan--;
+    przeliczZamazanie(z);
+    $("okno-stan").textContent = bladZamazania || (czekaZamazan ? "Zapisuję…" : wynik);
     if (okno) rysujOkno();
   });
   return kolejkaZamazan;
 }
 
-const zapiszPola = (z, pola) => zmienZamazanie(z, { pola });
-
 async function szukaj() {
-  const z = wOknie();
   $("okno-szukaj").disabled = true;
-  $("okno-stan").textContent = "Szukam twarzy i tablic…";
-  try {
-    const znalezione = await wyslijJson("api/wykryj", { id: z.id });
-    const srodek = (p) => [p.x + p.w / 2, p.y + p.h / 2];
-    const jest = (p) => (z.pola ?? []).some((q) => {
-      const [x, y] = srodek(p);
-      return x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h;
-    });
-    const nowe = znalezione.filter((p) => !jest(p));
-    if (nowe.length || !z.pola) await zapiszPola(z, [...(z.pola ?? []), ...nowe]);
-    $("okno-stan").textContent = nowe.length ? `Zaznaczone nowe miejsca: ${nowe.length}.` : "Nie znalazłem nic nowego.";
-  } catch (e) {
-    $("okno-stan").textContent = `Nie udało się: ${e.message}`;
-  }
+  await zmienZamazanie(wOknie(), { szukaj: true });
   $("okno-szukaj").disabled = false;
 }
 
@@ -827,7 +857,7 @@ function uruchomRysowanie() {
     const nowe = pole(p, punkt(e));
     const r = plotno.getBoundingClientRect();
     // Samo kliknięcie to nie zaznaczenie.
-    if ((nowe.w * r.width) / 10000 >= 5 && (nowe.h * r.height) / 10000 >= 5) zapiszPola(z, [...(z.pola ?? []), nowe]);
+    if ((nowe.w * r.width) / 10000 >= 5 && (nowe.h * r.height) / 10000 >= 5) zmienZamazanie(z, { dodaj: [nowe] });
   });
   plotno.addEventListener("pointercancel", () => {
     start?.ramka.remove();
@@ -861,6 +891,7 @@ async function przelaczZamazywanie() {
   }
   try {
     await kolejkaOpisow;
+    await zapisaneZamazania();
     await wyslijJson("api/zamazuj", { wszystkie });
     przeladuj();
   } catch (e) {
@@ -883,16 +914,20 @@ function uruchomZamazywanie() {
   $("okno-zamknij").addEventListener("click", () => $("okno").close());
   $("okno-szukaj").addEventListener("click", szukaj);
   $("okno-tryb").addEventListener("change", (e) => zmienZamazanie(wOknie(), { tryb: e.target.value }));
-  $("okno-podglad").addEventListener("change", () => kolejkaZamazan.then(rysujOkno));
+  $("okno-podglad").addEventListener("change", () => zapisaneZamazania().then(() => okno && rysujOkno()));
   $("okno-foto").addEventListener("load", dopasujPlotno);
   addEventListener("resize", dopasujPlotno);
   $("okno").addEventListener("close", () => {
-    kolejkaZamazan.then(() => {
+    zapisaneZamazania().then(() => {
       if ($("okno").open) return; // otwarte ponownie, zanim skończył się zapis
+      if (okno && bladZamazania) dopisz(bladZamazania);
       okno = null;
       if (otwarte) pokazFoto(otwarte.zdjecia[otwarte.i]);
       rysujPanel();
     });
+  });
+  addEventListener("beforeunload", (e) => {
+    if (czekaZamazan) e.preventDefault(); // zamknięcie karty przerwałoby zapis
   });
   uruchomRysowanie();
   sprawdzZamazywanie();

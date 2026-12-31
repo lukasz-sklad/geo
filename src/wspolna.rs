@@ -185,7 +185,15 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         // Osobno, bo jedna osoba mogła zmienić ustawienie, gdy u drugiej kończyło się wykrywanie.
         z.tryb = wybierz(&b.tryb, n.tryb, z.tryb);
         // Samo wykrywanie nie może zastąpić poprawek człowieka z drugiego komputera.
-        if (&n.pola, n.reczne) != (&b.pola, b.reczne) && (n.reczne || !z.reczne) {
+        if n.reczne && z.reczne {
+            // Obie osoby coś zaznaczyły: zostają pola obu, a znikają te, które ktoś zdjął.
+            let lista = |z: &Zamazanie| z.pola.clone().unwrap_or_default();
+            let (bylo, nasze, mut pola) = (lista(&b), lista(n), lista(z));
+            pola.retain(|p| nasze.contains(p) || !bylo.contains(p));
+            let nowe: Vec<Pole> = nasze.into_iter().filter(|p| !pola.contains(p) && !bylo.contains(p)).collect();
+            pola.extend(nowe);
+            z.pola = Some(pola);
+        } else if (&n.pola, n.reczne) != (&b.pola, b.reczne) && (n.reczne || !z.reczne) {
             (z.pola, z.reczne) = (n.pola.clone(), n.reczne);
         }
     }
@@ -843,10 +851,15 @@ mod tests {
         assert_eq!(wa.dane().unwrap().1.unwrap().format, 3);
 
         // Człowiek poprawia, a na drugim komputerze kończy się wykrywanie: poprawka zostaje, kto by nie był pierwszy.
-        zmien(&a, |s| s.popraw_zamazanie(&jeden, Some(pole(100)), None));
+        let popraw = |m: &Path, id: &str, dodaj: Vec<Pole>, usun: Vec<Pole>| {
+            zmien(m, |s| {
+                s.popraw_zamazanie(id, stan::Poprawka { dodaj, usun, ..Default::default() });
+            })
+        };
+        popraw(&a, &jeden, pole(100), vec![]);
         zmien(&a, |s| s.wykryte(&dwa, vec![]));
         zmien(&b, |s| s.wykryte(&jeden, pole(5000)));
-        zmien(&b, |s| s.popraw_zamazanie(&dwa, Some(pole(200)), None));
+        popraw(&b, &dwa, pole(200), vec![]);
         synchronizuj(&a, &wa).unwrap();
         synchronizuj(&b, &wb).unwrap();
         synchronizuj(&a, &wa).unwrap();
@@ -863,14 +876,26 @@ mod tests {
         }
 
         // Ustawienie z jednego komputera i pola z drugiego, zmienione jednocześnie: zostaje jedno i drugie.
-        zmien(&a, |s| s.popraw_zamazanie(&jeden, None, Some(stan::Tryb::Tak)));
-        zmien(&b, |s| s.popraw_zamazanie(&jeden, Some(pole(300)), None));
+        zmien(&a, |s| {
+            s.popraw_zamazanie(&jeden, stan::Poprawka { tryb: Some(stan::Tryb::Tak), ..Default::default() });
+        });
+        popraw(&b, &jeden, pole(300), pole(100));
         synchronizuj(&b, &wb).unwrap();
         synchronizuj(&a, &wa).unwrap();
         synchronizuj(&b, &wb).unwrap();
         for m in [&a, &b] {
             let z = &stan::wczytaj(m).unwrap().zamazane[&jeden];
             assert_eq!((z.tryb, z.pola.as_deref()), (stan::Tryb::Tak, Some(&pole(300)[..])));
+        }
+
+        // Obie osoby zaznaczyły coś naraz: zostaje jedno i drugie, bo inaczej czyjaś twarz trafiłaby na stronę.
+        popraw(&a, &jeden, pole(400), vec![]);
+        popraw(&b, &jeden, pole(500), pole(300));
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        synchronizuj(&a, &wa).unwrap();
+        for m in [&a, &b] {
+            assert_eq!(stan::wczytaj(m).unwrap().pola(&jeden).unwrap(), [pole(400), pole(500)].concat());
         }
 
         // Usunięte na zawsze: znika też zamazana kopia i jej opis.

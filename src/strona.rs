@@ -5,7 +5,7 @@ use crate::stan::{self, Pole, Punkt, Stan, Ustawienia, Zdjecie};
 use crate::zamaz;
 use rayon::prelude::*;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -79,6 +79,22 @@ fn zamazane_kopie(mapa: &Path, s: &Stan) -> Result<(), String> {
         }
     }
     kopie.par_iter().try_for_each(|(id, nazwa, pola)| zamaz::przygotuj_kopie(mapa, id, nazwa, pola))
+}
+
+/// Kasuje ze strony i z zamazanych kopie zdjęć usuniętych na zawsze, gdy budowanie strony nie doszło do końca.
+pub fn usun_kopie(mapa: &Path, skasowane: &BTreeSet<String>) -> Result<(), String> {
+    if skasowane.is_empty() {
+        return Ok(());
+    }
+    for folder in WERSJE.iter().flat_map(|(w, ..)| [zamaz::folder(mapa, w), mapa.join("strona").join(w)]) {
+        for f in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let nazwa = f.file_name().to_string_lossy().into_owned();
+            if nazwa.split(['-', '.']).next().is_some_and(|id| skasowane.contains(id)) {
+                fs::remove_file(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn buduj(mapa: &Path, s: &Stan) -> Result<(), String> {

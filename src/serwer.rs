@@ -1,6 +1,6 @@
 //! Edytor pozycji: strona mapy z zapisem, dostępna tylko z tego komputera.
 
-use crate::stan::{self, Pole, Punkt, Stan, Tryb};
+use crate::stan::{self, Pole, Poprawka, Punkt, Stan};
 use crate::{strona, wspolna, wysylka, zamaz};
 use serde::Deserialize;
 use std::fs;
@@ -43,18 +43,13 @@ struct Skasuj {
 #[derive(Deserialize)]
 struct Zamaz {
     id: String,
-    pola: Option<Vec<Pole>>,
-    tryb: Option<Tryb>,
+    #[serde(flatten)]
+    poprawka: Poprawka,
 }
 
 #[derive(Deserialize)]
 struct Zamazuj {
     wszystkie: bool,
-}
-
-#[derive(Deserialize)]
-struct Wykryj {
-    id: String,
 }
 
 /// Wśród których zdjęć muszą być zmieniane.
@@ -188,8 +183,8 @@ pub fn edytuj(mapa: &Path, port: u16, przegladarka: bool) -> Result<(), String> 
     let edytor = &edytor;
     std::thread::scope(|watki| {
         for r in serwer.incoming_requests() {
-            // Przygotowanie strony czeka na internet, a w tym czasie opisy i pozycje mają się dalej zapisywać.
-            if ["/api/przygotuj", "/api/wykryj"].contains(&r.url()) {
+            // Przygotowanie strony czeka na internet, a szukanie twarzy trwa, a w tym czasie opisy i pozycje mają się dalej zapisywać.
+            if ["/api/przygotuj", "/api/zamaz"].contains(&r.url()) {
                 watki.spawn(move || odpowiedz(edytor, r));
             } else {
                 odpowiedz(edytor, r);
@@ -258,8 +253,8 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
     match (r.method(), sciezka.as_str()) {
         (
             Method::Post,
-            adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/skasuj" | "/api/zamaz" | "/api/zamazuj" | "/api/wykryj"
-            | "/api/przygotuj" | "/api/wyslij"),
+            adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/skasuj" | "/api/zamaz" | "/api/zamazuj" | "/api/przygotuj"
+            | "/api/wyslij"),
         ) => {
             if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
                 return tekst(403, "Obca strona");
@@ -291,23 +286,28 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 let Ok(z) = serde_json::from_slice::<Zamazuj>(&t) else { return tekst(400, "Złe dane") };
                 return zmien(e, &[], Gdzie::Mapa, |s| s.zamazuj = z.wszystkie);
             }
-            if adres == "/api/wykryj" {
-                let Ok(w) = serde_json::from_slice::<Wykryj>(&t) else { return tekst(400, "Złe dane") };
-                if !stan::wczytaj(mapa)?.zdjecia.iter().any(|z| z.id == w.id) {
-                    return tekst(409, "Zdjęcia zmieniły się od otwarcia edytora");
-                }
-                return Ok((200, "application/json", serde_json::to_vec(&zamaz::wykryj(mapa, &w.id)?).map_err(|e| e.to_string())?));
-            }
             if adres == "/api/zamaz" {
-                let Ok(z) = serde_json::from_slice::<Zamaz>(&t) else { return tekst(400, "Złe dane") };
-                if z.pola.as_ref().is_some_and(|p| p.len() > 300 || !p.iter().all(Pole::poprawne)) {
+                let Ok(Zamaz { id, poprawka: mut p }) = serde_json::from_slice(&t) else { return tekst(400, "Złe dane") };
+                if p.dodaj.len() > 300 || p.usun.len() > 300 || !p.dodaj.iter().chain(&p.usun).all(Pole::poprawne) {
                     return tekst(400, "Złe pola");
                 }
+                let s = stan::wczytaj(mapa)?;
+                if !s.zdjecia.iter().any(|z| z.id == id) {
+                    return tekst(409, "Zdjęcia zmieniły się od otwarcia edytora");
+                }
+                let pola = s.zamazane.get(&id).and_then(|z| z.pola.as_ref());
+                if pola.map_or(0, Vec::len) + p.dodaj.len() > 300 {
+                    return tekst(400, "Za dużo zaznaczonych miejsc na jednym zdjęciu");
+                }
+                // Przed blokadą, bo trwa.
+                if p.szukaj || p.zmienia_pola() && pola.is_none() {
+                    p.wykryte = Some(zamaz::wykryj(mapa, &id)?);
+                }
                 let mut po = serde_json::Value::Null;
-                let o = zmien(e, std::slice::from_ref(&z.id), Gdzie::Mapa, |s| {
-                    s.popraw_zamazanie(&z.id, z.pola, z.tryb);
-                    let zam = &s.zamazane[&z.id];
-                    po = serde_json::json!({ "obraz": s.obraz(&z.id).filter(|o| *o != z.id), "czeka": s.obraz(&z.id).is_none(), "tryb": zam.tryb, "pola": zam.pola });
+                let o = zmien(e, std::slice::from_ref(&id), Gdzie::Mapa, |s| {
+                    let znalezione = s.popraw_zamazanie(&id, p);
+                    let zam = &s.zamazane[&id];
+                    po = serde_json::json!({ "obraz": s.obraz(&id).filter(|o| *o != id), "czeka": s.obraz(&id).is_none(), "tryb": zam.tryb, "pola": zam.pola, "znalezione": znalezione });
                 })?;
                 if o.0 != 200 {
                     return Ok(o);

@@ -202,8 +202,10 @@ pub fn kategorie(sciezka: &str) -> (String, String) {
 fn sciezka_wzgledna(zrodlo: &Path, plik: &Path) -> Result<String, String> {
     let p = plik.strip_prefix(zrodlo).map_err(|e| e.to_string())?;
     // `lukasz/1.jpg` w folderze `lukasz`, w którym jest też `1.jpg`: bez drugiej nazwy oba miałyby tę samą ścieżkę.
-    let to_samo = |f: &&OsStr| p.iter().count() == 2 && p.starts_with(f) && p.file_name().is_some_and(|n| zrodlo.join(n).exists());
-    let folder = zrodlo.file_name().filter(|f| p.iter().count() == 1 || to_samo(f));
+    // Tak samo głębiej, dopóki zajęte są wszystkie płytsze miejsca.
+    let foldery: Vec<&OsStr> = p.parent().into_iter().flatten().collect();
+    let zajete = |ile: usize| p.file_name().is_some_and(|n| zrodlo.join(foldery[..ile].iter().collect::<PathBuf>()).join(n).exists());
+    let folder = zrodlo.file_name().filter(|f| foldery.iter().enumerate().all(|(i, x)| x == f && zajete(i)));
     Ok(folder.into_iter().chain(p).map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))
 }
 
@@ -237,8 +239,9 @@ pub fn skasuj_obrazy(mapa: &Path, id: &str) -> Result<(), String> {
 }
 
 /// Dokańcza kasowanie na mapie tylko z tego komputera, np. po przerwaniu. Na wspólnej robi to synchronizacja,
-/// bo najpierw musi skasować kopie w wiadrze.
+/// bo najpierw musi skasować kopie w wiadrze. Ze strony i z zamazanych znikają od razu na każdej.
 pub fn posprzataj(mapa: &Path, s: &Stan) -> Result<(), String> {
+    strona::usun_kopie(mapa, &s.skasowane)?;
     if wspolna::jest(mapa) {
         return Ok(());
     }
@@ -460,6 +463,13 @@ mod tests {
             assert_eq!(grupy(), ["Parki/ Parki/2.jpg", "lukasz/ lukasz/1.jpg", "lukasz/lukasz lukasz/lukasz/1.jpg"]);
         }
         assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && jest_plik(&zrodlo, "lukasz/lukasz/1.jpg"));
+        // Trzeci poziom też ma własną ścieżkę.
+        obrazek(&f.join("lukasz/lukasz/1.jpg"), 170);
+        skanuj(&f, &mapa).unwrap();
+        assert_eq!(grupy()[3], "lukasz/lukasz / lukasz lukasz/lukasz/lukasz/1.jpg");
+        assert!(jest_plik(&zrodlo, "lukasz/lukasz/lukasz/1.jpg"));
+        fs::remove_dir_all(f.join("lukasz/lukasz")).unwrap();
+        skanuj(&f, &mapa).unwrap();
         // Bez pliku wprost drugi przejmuje jego ścieżkę, ale nie jego zdjęcie. Po powrocie pliku znów są oba.
         let ids = || stan::wczytaj(&mapa).unwrap().zdjecia.iter().map(|z| z.id.clone()).collect::<Vec<_>>();
         let oba = ids();
@@ -478,6 +488,15 @@ mod tests {
         s.skasuj(std::slice::from_ref(&id));
         stan::zapisz(&mapa, &s).unwrap();
         assert!(super::gotowe(&mapa, &id));
+        let reszta = [crate::zamaz::folder(&mapa, "zdjecia"), mapa.join("strona/miniatury")].map(|f| f.join(format!("{id}-0a.jpg")));
+        for p in &reszta {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        }
+        let obca = reszta[1].with_file_name("ff-0a.jpg");
+        fs::write(&obca, "x").unwrap();
+        super::posprzataj(&mapa, &s).unwrap();
+        assert!(obca.exists() && reszta.iter().all(|p| !p.exists()));
         skanuj(&f, &mapa).unwrap();
         assert!(super::WERSJE.iter().all(|(w, ..)| !super::obraz(&mapa, &id, w).exists()));
         fs::remove_dir_all(&t).unwrap();
