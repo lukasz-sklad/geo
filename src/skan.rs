@@ -241,7 +241,9 @@ fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdj
     });
 
     if let Some(z) = znane.get(sciezka.as_str()) {
-        if z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(mapa, &z.id) {
+        // Przy podfolderze o nazwie wybranego ta sama ścieżka mogła należeć do innego pliku, więc czytamy treść.
+        let pewna = !zrodlo.file_name().is_some_and(|f| Path::new(&sciezka).starts_with(f) && zrodlo.join(f).is_dir());
+        if pewna && z.rozmiar == meta.len() && zmieniony.is_some() && z.zmieniony == zmieniony && gotowe(mapa, &z.id) {
             return Ok((Zdjecie { odcisk: z.odcisk.or_else(|| odcisk(mapa, &z.id)), ..(*z).clone() }, false));
         }
     }
@@ -441,8 +443,16 @@ mod tests {
             assert_eq!(grupy(), ["Parki/ Parki/2.jpg", "lukasz/ lukasz/1.jpg", "lukasz/lukasz lukasz/lukasz/1.jpg"]);
         }
         assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && jest_plik(&zrodlo, "lukasz/lukasz/1.jpg"));
-        fs::remove_file(f.join("1.jpg")).unwrap();
+        // Bez pliku wprost drugi przejmuje jego ścieżkę, ale nie jego zdjęcie. Po powrocie pliku znów są oba.
+        let ids = || stan::wczytaj(&mapa).unwrap().zdjecia.iter().map(|z| z.id.clone()).collect::<Vec<_>>();
+        let oba = ids();
+        fs::rename(f.join("1.jpg"), t.join("1.jpg")).unwrap();
         assert!(jest_plik(&zrodlo, "lukasz/1.jpg") && !jest_plik(&zrodlo, "lukasz/lukasz/1.jpg"));
+        skanuj(&f, &mapa).unwrap();
+        assert_eq!(ids(), [oba[0].clone(), oba[2].clone()]);
+        fs::rename(t.join("1.jpg"), f.join("1.jpg")).unwrap();
+        skanuj(&f, &mapa).unwrap();
+        assert_eq!(ids(), oba);
 
         // Kopie zdjęcia skasowanego na zawsze, które zostały po przerwaniu, znikają przy następnym skanie.
         let mut s = stan::wczytaj(&mapa).unwrap();

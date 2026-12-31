@@ -55,9 +55,6 @@ struct Polaczenie {
     /// przyjęta z internetu wyglądałaby jak nasza zmiana i zastąpiłaby nowszą.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     w_toku: Option<WToku>,
-    /// Usunięte na zawsze, których kopii na pewno nie ma już w wiadrze.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    posprzatane: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,11 +196,19 @@ pub struct Wiadro {
     google: Google,
     /// Ostatnio pobrana wersja: niezmienionej nie pobieramy co chwilę od nowa.
     ostatnie: Mutex<Option<(String, Dane)>>,
+    /// Usunięte na zawsze, których kopie ten program już sprawdził.
+    posprzatane: Mutex<BTreeSet<String>>,
 }
 
 impl Wiadro {
     fn nowe(adres: &str, nazwa: &str, token: Token) -> Self {
-        Wiadro { adres: adres.into(), nazwa: nazwa.into(), google: Google::nowe(token), ostatnie: Mutex::new(None) }
+        Wiadro {
+            adres: adres.into(),
+            nazwa: nazwa.into(),
+            google: Google::nowe(token),
+            ostatnie: Mutex::new(None),
+            posprzatane: Mutex::default(),
+        }
     }
 
     fn pobierz(&self, nazwa: &str, inna_niz: &str) -> Result<Option<(String, Vec<u8>)>, String> {
@@ -232,30 +237,44 @@ impl Wiadro {
         }
     }
 
-    /// Usuwa plik ze wszystkimi wersjami. Zwykłe usunięcie w wiadrze z historią zmian tylko odkłada go do historii.
-    fn usun(&self, nazwa: &str) -> Result<(), String> {
+    /// Usuwa kopie tych zdjęć ze wszystkimi wersjami. Zwykłe usunięcie w wiadrze z historią zmian tylko odkłada
+    /// plik do historii. Spis całego folderu, bo to kilka zapytań bez względu na liczbę usuniętych.
+    fn usun_kopie(&self, ids: &BTreeSet<String>) -> Result<(), String> {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Spis {
             #[serde(default)]
             items: Vec<Wersja>,
+            next_page_token: Option<String>,
         }
         #[derive(Deserialize)]
         struct Wersja {
             name: String,
             generation: String,
         }
-        let blad = |kod| format!("wspólna mapa odpowiedziała błędem {kod} przy usuwaniu {nazwa}");
-        let (plik, wiadro) = (nazwa.replace('/', "%2F"), format!("{}/storage/v1/b/{}/o", self.adres, self.nazwa));
-        let adres = format!("{wiadro}?versions=true&prefix={plik}&fields=items(name,generation)");
-        let spis: Spis = match self.google.zapytaj("GET", &adres, "", &[])? {
-            (200, _, t) => serde_json::from_slice(&t).map_err(|e| format!("niezrozumiała odpowiedź wspólnej mapy ({e})"))?,
-            (kod, ..) => return Err(blad(kod)),
-        };
-        for w in spis.items.iter().filter(|w| w.name == nazwa) {
-            match self.google.zapytaj("DELETE", &format!("{wiadro}/{plik}?generation={}", w.generation), "", &[])? {
-                (200 | 204 | 404, ..) => {}
-                (kod, ..) => return Err(blad(kod)),
+        let blad = |kod| format!("wspólna mapa odpowiedziała błędem {kod} przy usuwaniu zdjęć");
+        let wiadro = format!("{}/storage/v1/b/{}/o", self.adres, self.nazwa);
+        for (f, ..) in WERSJE {
+            let mut znalezione = Vec::new();
+            let mut strona = String::new();
+            loop {
+                let adres = format!("{wiadro}?versions=true&prefix={f}%2F&fields=nextPageToken,items(name,generation)&pageToken={strona}");
+                let spis: Spis = match self.google.zapytaj("GET", &adres, "", &[])? {
+                    (200, _, t) => serde_json::from_slice(&t).map_err(|e| format!("niezrozumiała odpowiedź wspólnej mapy ({e})"))?,
+                    (kod, ..) => return Err(blad(kod)),
+                };
+                let id = |n: &str| n.strip_prefix(f)?.strip_prefix('/')?.strip_suffix(".jpg").map(String::from);
+                znalezione.extend(spis.items.into_iter().filter(|w| id(&w.name).is_some_and(|id| ids.contains(&id))));
+                let Some(nastepna) = spis.next_page_token else { break };
+                strona = nastepna.bytes().map(|b| format!("%{b:02X}")).collect();
             }
+            znalezione.par_iter().try_for_each(|w| {
+                let adres = format!("{wiadro}/{}?generation={}", w.name.replace('/', "%2F"), w.generation);
+                match self.google.zapytaj("DELETE", &adres, "", &[])? {
+                    (200 | 204 | 404, ..) => Ok(()),
+                    (kod, ..) => Err(blad(kod)),
+                }
+            })?;
         }
         Ok(())
     }
@@ -333,22 +352,21 @@ fn dokoncz(mapa: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Kasuje kopie zdjęć usuniętych na zawsze, dopiero gdy spis bez nich jest już w wiadrze. Każdy komputer sprawdza
-/// każde takie zdjęcie raz, więc dokończy też to, co przerwał inny. Kopia na dysku mogła powstać później w skanie.
+/// Kasuje kopie zdjęć usuniętych na zawsze, dopiero gdy spis bez nich jest już w wiadrze. Po każdym uruchomieniu
+/// programu sprawdza wszystkie od nowa: inny komputer mógł przerwać sprzątanie albo wysłać kopię już po nim.
 fn posprzataj(mapa: &Path, w: &Wiadro) -> Result<(), String> {
-    let p = wczytaj(mapa)?;
-    let skasowane = p.baza.map(|b| b.skasowane).unwrap_or_default();
+    let skasowane = wczytaj(mapa)?.baza.map(|b| b.skasowane).unwrap_or_default();
+    let mut posprzatane = w.posprzatane.lock().map_err(|e| e.to_string())?;
+    // Kopia na dysku mogła powstać później, w trwającym skanie.
     let na_dysku = |id: &str| WERSJE.iter().any(|(f, ..)| obraz(mapa, id, f).exists());
-    let zostaly: Vec<&String> = skasowane.iter().filter(|id| !p.posprzatane.contains(*id) || na_dysku(id)).collect();
+    let zostaly: BTreeSet<String> = skasowane.into_iter().filter(|id| !posprzatane.contains(id) || na_dysku(id)).collect();
     if zostaly.is_empty() {
         return Ok(());
     }
-    zostaly.par_iter().try_for_each(|id| {
-        WERSJE.iter().try_for_each(|(f, ..)| w.usun(&format!("{f}/{id}.jpg")))?;
-        crate::skan::skasuj_obrazy(mapa, id)
-    })?;
-    let _blokada = stan::zablokuj(mapa)?;
-    zapisz(mapa, &Polaczenie { posprzatane: skasowane, ..wczytaj(mapa)? })
+    w.usun_kopie(&zostaly)?;
+    zostaly.iter().try_for_each(|id| crate::skan::skasuj_obrazy(mapa, id))?;
+    posprzatane.extend(zostaly);
+    Ok(())
 }
 
 /// Uzgadnia mapę z wiadrem. `true`: z internetu przyszło coś nowego.
@@ -417,10 +435,7 @@ fn dolacz_do(mapa: &Path, w: &Wiadro) -> Result<(), String> {
         }
         stan::zapisz(mapa, &s)?;
         if !jest(mapa) {
-            zapisz(
-                mapa,
-                &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false, w_toku: None, posprzatane: BTreeSet::new() },
-            )?;
+            zapisz(mapa, &Polaczenie { wiadro: w.nazwa.clone(), baza: None, przebuduj: false, w_toku: None })?;
         }
     }
     synchronizuj(mapa, w).map(|_| ())
@@ -481,7 +496,14 @@ mod tests {
                         let items: Vec<_> = pasuja
                             .map(|(k, x)| serde_json::json!({ "name": k.split('#').next(), "generation": x.0.to_string() }))
                             .collect();
-                        (200, 0, serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap())
+                        // Po dwa na stronę, a znak następnej ma na końcu „=”, który trzeba zakodować.
+                        let znak = param("pageToken").unwrap_or_default().replace("%3D", "").replace("%3", "");
+                        let od: usize = znak.parse().unwrap_or(0);
+                        let mut o = serde_json::json!({ "items": items[od..items.len().min(od + 2)] });
+                        if od + 2 < items.len() {
+                            o["nextPageToken"] = format!("{}=", od + 2).into();
+                        }
+                        (200, 0, serde_json::to_vec(&o).unwrap())
                     } else {
                         let n = url.split("/o/").nth(1).unwrap().split('?').next().unwrap();
                         match p.get(n) {
@@ -749,6 +771,12 @@ mod tests {
         pliki.lock().unwrap().insert(format!("miniatury/{}.jpg", ids[0]), (6, vec![]));
         dolacz_do(&t.p("d"), &wiadro(&adres)).unwrap();
         assert_eq!(w_wiadrze(), 0);
+        // Drugi komputer wysłał kopię już po sprzątaniu i nie wrócił: usuwa ją każdy po ponownym uruchomieniu.
+        pliki.lock().unwrap().insert(format!("zdjecia/{}.jpg", ids[0]), (7, vec![]));
+        synchronizuj(&a, &wiadro(&adres)).unwrap();
+        assert_eq!((w_wiadrze(), stan::wczytaj(&a).unwrap().zdjecia.len()), (0, 2));
+        let reszta = pliki.lock().unwrap().keys().filter(|n| n.starts_with("zdjecia/")).count();
+        assert_eq!(reszta, 2, "pozostałe zdjęcia zostają w wiadrze");
 
         // Zdjęcia z mapy, a nie z kosza, nie da się skasować od razu.
         let dwa = [id(&a, "A/2.png")];
