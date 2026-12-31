@@ -6,7 +6,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -69,10 +69,11 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
         (z.kategoria, z.podkategoria) = kategorie(&z.sciezka);
     }
     let znane: HashMap<&str, &Zdjecie> = tutejsze.iter().filter(|_| to_samo_zrodlo).map(|z| (z.sciezka.as_str(), z)).collect();
-    let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane))).collect();
+    let wyniki: Vec<(PathBuf, Wynik)> = pliki.par_iter().map(|p| (p.clone(), przetworz(&zrodlo, p, mapa, &znane, &s.skasowane))).collect();
 
     let mut nowe = 0;
     let mut bledy = 0;
+    let mut pominiete = 0;
     let mut lista: Vec<Zdjecie> = Vec::new();
     let mut widziane: HashMap<String, String> = HashMap::new();
     for (plik, w) in wyniki {
@@ -90,6 +91,7 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
                     None => eprintln!("Pominięte {}: {e}", plik.display()),
                 }
             }
+            Ok((z, _)) if s.skasowane.contains(&z.id) => pominiete += 1,
             Ok((z, nowe_zdjecie)) => {
                 if let Some(pierwsze) = widziane.insert(z.id.clone(), z.sciezka.clone()) {
                     eprintln!("Powtórka: {} to to samo zdjęcie co {pierwsze}", z.sciezka);
@@ -110,16 +112,17 @@ pub fn skanuj(zdjecia: &Path, mapa: &Path, zgody: Zgody) -> Result<(), String> {
     let mut s = if mapa.join("stan.json").exists() { wspolna::stan_do_zmiany(mapa)? } else { Stan::default() };
     let mut ubylo = ubylo;
     if wspolna {
-        let pominiete;
-        (nowe, pominiete) = s.doloz(&zrodlo, lista);
+        let w_koszu;
+        (nowe, w_koszu) = s.doloz(&zrodlo, lista);
+        pominiete += w_koszu;
         ubylo = 0;
-        if pominiete > 0 {
-            println!("Pominięte, bo wcześniej usunięte z mapy: {pominiete}");
-        }
     } else {
-        lista.retain(|z| !s.usuniete.iter().any(|u| u.id == z.id));
+        lista.retain(|z| !s.skasowane.contains(&z.id) && !s.usuniete.iter().any(|u| u.id == z.id));
         lista.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
         s.zdjecia = lista;
+    }
+    if pominiete > 0 {
+        println!("Pominięte, bo wcześniej usunięte z mapy: {pominiete}");
     }
     s.zrodlo = Some(zrodlo);
     s.odswiez_reczne();
@@ -198,11 +201,22 @@ pub fn obraz(mapa: &Path, id: &str, wersja: &str) -> PathBuf {
     mapa.join("obrazy").join(wersja).join(format!("{id}.jpg"))
 }
 
+/// Kasuje zmniejszone kopie zdjęcia usuniętego na zawsze. Oryginału nie rusza.
+pub fn skasuj_obrazy(mapa: &Path, id: &str) -> Result<(), String> {
+    for p in WERSJE.map(|(w, ..)| obraz(mapa, id, w)) {
+        match fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", p.display())),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn gotowe(mapa: &Path, id: &str) -> bool {
     WERSJE.iter().all(|(w, ..)| obraz(mapa, id, w).exists())
 }
 
-fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdjecie>) -> Wynik {
+fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdjecie>, skasowane: &BTreeSet<String>) -> Wynik {
     let sciezka = sciezka_wzgledna(zrodlo, plik)?;
     let meta = fs::metadata(plik).map_err(|e| e.to_string())?;
     let zmieniony = meta.modified().ok().and_then(|t| match t.duration_since(UNIX_EPOCH) {
@@ -219,7 +233,7 @@ fn przetworz(zrodlo: &Path, plik: &Path, mapa: &Path, znane: &HashMap<&str, &Zdj
     let bajty = fs::read(plik).map_err(|e| e.to_string())?;
     let id: String = Sha256::digest(&bajty).iter().take(10).map(|b| format!("{b:02x}")).collect();
     let nowe = !znane.values().any(|z| z.id == id);
-    if !gotowe(mapa, &id) {
+    if !gotowe(mapa, &id) && !skasowane.contains(&id) {
         let (img, icc) = dekoduj(&bajty)?;
         for (w, bok, jakosc) in WERSJE {
             zapisz_jpeg(&img, icc.clone(), bok, jakosc, &obraz(mapa, &id, w))?;

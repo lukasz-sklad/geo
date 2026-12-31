@@ -118,6 +118,7 @@ impl Google {
             let token = format!("Bearer {}", (self.token)(odnowiony)?);
             let odp = match metoda {
                 "GET" => self.klient.get(adres).header("Authorization", &token).call(),
+                "DELETE" => self.klient.delete(adres).header("Authorization", &token).call(),
                 "PATCH" => self.klient.patch(adres).header("Authorization", &token).header("Content-Type", typ).send(tresc),
                 _ => self.klient.post(adres).header("Authorization", &token).header("Content-Type", typ).send(tresc),
             };

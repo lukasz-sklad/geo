@@ -1,7 +1,7 @@
 //! Pliki folderu mapy: `stan.json` (zdjęcia, pozycje, kolory) i `ustawienia.json` (edytuje użytkownik).
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,6 +95,9 @@ pub struct Stan {
     /// Usunięte przyciskiem w edytorze; kolejny skan ich nie przywraca.
     #[serde(default)]
     pub usuniete: Vec<Zdjecie>,
+    /// Usunięte na zawsze. Zostaje samo `id`, żeby zdjęcie nie wróciło z folderu ani z drugiego komputera.
+    #[serde(default)]
+    pub skasowane: BTreeSet<String>,
     /// Wspólna mapa: ścieżka w folderze zdjęć na tym komputerze i plik, który tam był.
     #[serde(default)]
     pub tutaj: BTreeMap<String, Lokalny>,
@@ -149,6 +152,14 @@ impl Stan {
         self.zdjecia.sort_by(|a, b| a.sciezka.cmp(&b.sciezka));
     }
 
+    /// Usuwa na zawsze zdjęcia z kosza, razem z opisem i pozycją. Pliki z `obrazy` kasuje wołający.
+    pub fn skasuj(&mut self, ids: &[String]) {
+        let (kosz, zostaja): (Vec<_>, Vec<_>) = std::mem::take(&mut self.usuniete).into_iter().partition(|z| ids.contains(&z.id));
+        self.usuniete = zostaja;
+        self.skasowane.extend(kosz.into_iter().map(|z| z.id));
+        self.reczne.retain(|r| !self.skasowane.contains(&r.id));
+    }
+
     /// Pary, które wyglądają na to samo zdjęcie w innym rozmiarze lub jakości. Tylko podpowiedź dla człowieka.
     pub fn powtorki(&self) -> Vec<[&str; 2]> {
         let z: Vec<_> = self.zdjecia.iter().filter_map(|z| Some((z, z.odcisk?))).collect();
@@ -167,7 +178,7 @@ impl Stan {
         let tutaj = lista.iter().map(Lokalny::wpis).collect();
         let w_folderze: HashSet<String> = lista.iter().map(|z| z.id.clone()).collect();
         for z in lista {
-            if self.usuniete.iter().any(|x| x.id == z.id) {
+            if self.skasowane.contains(&z.id) || self.usuniete.iter().any(|x| x.id == z.id) {
                 pominiete += 1;
             } else if let Some(x) = self.zdjecia.iter_mut().find(|x| x.id == z.id) {
                 x.odcisk = x.odcisk.or(z.odcisk);

@@ -15,7 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-const FORMAT: u32 = 1;
+/// Format 2 dopiero po usunięciu czegoś na zawsze: starszy program zgubiłby tę listę, więc ma poprosić o aktualizację.
+fn format(skasowane: &BTreeSet<String>) -> u32 {
+    if skasowane.is_empty() {
+        1
+    } else {
+        2
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 struct Wpis {
@@ -31,6 +38,9 @@ struct Dane {
     reczne: BTreeMap<String, Reczna>,
     kolory: BTreeMap<String, String>,
     ustawienia: Ustawienia,
+    /// Usunięte na zawsze. Lista tylko rośnie i wygrywa z każdą inną zmianą.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    skasowane: BTreeSet<String>,
 }
 
 /// `wspolna.json` w folderze mapy.
@@ -73,22 +83,23 @@ impl Dane {
     fn z(s: &Stan, u: Ustawienia) -> Self {
         let wpis = |z: &Zdjecie, usuniete| (z.id.clone(), Wpis { zdjecie: z.clone(), usuniete });
         Dane {
-            format: FORMAT,
+            format: format(&s.skasowane),
             zdjecia: s.usuniete.iter().map(|z| wpis(z, true)).chain(s.zdjecia.iter().map(|z| wpis(z, false))).collect(),
             reczne: s.reczne.iter().map(|r| (r.id.clone(), r.clone())).collect(),
             kolory: s.kolory.clone(),
             ustawienia: u,
+            skasowane: s.skasowane.clone(),
         }
     }
 
     /// Z internetu przyjmujemy tylko dane, które rozumiemy; `id` staje się nazwą pliku na dysku.
     fn sprawdz(self) -> Result<Self, String> {
-        if self.format != FORMAT {
+        if !(1..=2).contains(&self.format) {
             return Err("wspólna mapa jest z nowszej wersji programu – zaktualizuj Geo-mapę".into());
         }
         let ok = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit());
         let zdjecia = self.zdjecia.iter().all(|(id, w)| ok(id) && *id == w.zdjecie.id);
-        if zdjecia && self.reczne.iter().all(|(id, r)| *id == r.id) {
+        if zdjecia && self.skasowane.iter().all(|id| ok(id)) && self.reczne.iter().all(|(id, r)| *id == r.id) {
             Ok(self)
         } else {
             Err("wspólna mapa ma uszkodzone dane".into())
@@ -102,6 +113,7 @@ impl Dane {
         s.usuniete = usuniete.into_iter().map(|w| w.zdjecie).collect();
         s.reczne = self.reczne.into_values().collect();
         s.kolory = self.kolory;
+        s.skasowane = self.skasowane;
     }
 }
 
@@ -131,7 +143,10 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         zdjecia.insert(id.clone(), razem);
     }
 
-    let ids: BTreeSet<&String> = nasze.reczne.keys().chain(zdalne.reczne.keys()).collect();
+    let skasowane: BTreeSet<String> = nasze.skasowane.union(&zdalne.skasowane).cloned().collect();
+    zdjecia.retain(|id, _| !skasowane.contains(id));
+
+    let ids: BTreeSet<&String> = nasze.reczne.keys().chain(zdalne.reczne.keys()).filter(|id| !skasowane.contains(*id)).collect();
     let mut reczne = BTreeMap::new();
     for id in ids {
         let (n, z) = (nasze.reczne.get(id), zdalne.reczne.get(id));
@@ -170,7 +185,7 @@ fn polacz(baza: Option<&Dane>, nasze: &Dane, zdalne: &Dane) -> Dane {
         adres_strony: pole(|u| &u.adres_strony),
         projekt_firebase: pole(|u| &u.projekt_firebase),
     };
-    Dane { format: FORMAT, zdjecia, reczne, kolory, ustawienia }
+    Dane { format: format(&skasowane), zdjecia, reczne, kolory, ustawienia, skasowane }
 }
 
 // ---- Wiadro ------------------------------------------------------------------------------------
@@ -211,6 +226,14 @@ impl Wiadro {
             (200, ..) => Ok(true),
             (412, ..) => Ok(false),
             (kod, ..) => Err(format!("wspólna mapa odpowiedziała błędem {kod} przy {nazwa}")),
+        }
+    }
+
+    fn usun(&self, nazwa: &str) -> Result<(), String> {
+        let adres = format!("{}/storage/v1/b/{}/o/{}", self.adres, self.nazwa, nazwa.replace('/', "%2F"));
+        match self.google.zapytaj("DELETE", &adres, "", &[])? {
+            (200 | 204 | 404, ..) => Ok(()),
+            (kod, ..) => Err(format!("wspólna mapa odpowiedziała błędem {kod} przy usuwaniu {nazwa}")),
         }
     }
 
@@ -287,6 +310,17 @@ fn dokoncz(mapa: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Kasuje kopie zdjęć usuniętych na zawsze, dopiero gdy spis bez nich jest już w wiadrze. Kopia na dysku znika
+/// ostatnia, więc po przerwaniu następna synchronizacja wie, co zostało.
+fn posprzataj(mapa: &Path, w: &Wiadro) -> Result<(), String> {
+    let skasowane = wczytaj(mapa)?.baza.map(|b| b.skasowane).unwrap_or_default();
+    let zostaly: Vec<&String> = skasowane.iter().filter(|id| WERSJE.iter().any(|(f, ..)| obraz(mapa, id, f).exists())).collect();
+    zostaly.par_iter().try_for_each(|id| {
+        WERSJE.iter().try_for_each(|(f, ..)| w.usun(&format!("{f}/{id}.jpg")))?;
+        crate::skan::skasuj_obrazy(mapa, id)
+    })
+}
+
 /// Uzgadnia mapę z wiadrem. `true`: z internetu przyszło coś nowego.
 pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
     let jedna = fs::File::create(mapa.join("blokada-synchronizacji")).map_err(|e| e.to_string())?;
@@ -324,7 +358,9 @@ pub fn synchronizuj(mapa: &Path, w: &Wiadro) -> Result<bool, String> {
             let _blokada = stan::zablokuj(mapa)?;
             zapisz(mapa, &Polaczenie { w_toku: Some(WToku { nasze, razem }), ..wczytaj(mapa)? })?;
         }
-        return Ok(dokoncz(mapa)? || odzyskane);
+        let zmiana = dokoncz(mapa)? || odzyskane;
+        posprzataj(mapa, w)?;
+        return Ok(zmiana);
     }
     Err("ktoś ciągle zapisuje wspólną mapę – spróbuję ponownie za chwilę".into())
 }
@@ -391,6 +427,9 @@ mod tests {
                         } else {
                             (412, w, vec![])
                         }
+                    } else if *r.method() == tiny_http::Method::Delete {
+                        let n = url.split("/o/").nth(1).unwrap();
+                        (if p.remove(n).is_some() { 204 } else { 404 }, 0, vec![])
                     } else {
                         let n = url.split("/o/").nth(1).unwrap().split('?').next().unwrap();
                         match p.get(n) {
@@ -604,6 +643,63 @@ mod tests {
     }
 
     #[test]
+    fn usuniete_na_zawsze_nie_wraca() {
+        let t = Proba::nowa("zawsze");
+        let (adres, pliki) = serwer();
+        let (f, a, b, c) = (t.p("f"), t.p("a"), t.p("b"), t.p("c"));
+        for n in 1..4 {
+            foto(&f.join(format!("A/{n}.png")), n, 60);
+        }
+        skanuj(&f, &a, Zgody::default()).unwrap();
+        let (wa, wb) = (wiadro(&adres), wiadro(&adres));
+        dolacz_do(&a, &wa).unwrap();
+        dolacz_do(&b, &wb).unwrap();
+        let ids = [id(&a, "A/1.png")];
+        let kopie = |m: &Path| WERSJE.iter().filter(|(w, ..)| obraz(m, &ids[0], w).exists()).count();
+        let w_wiadrze = || pliki.lock().unwrap().keys().filter(|n| n.contains(&ids[0])).count();
+        zmien(&a, |s| s.opisz(&ids[0], "Opis", ""));
+        zmien(&a, |s| s.usun(&ids, true));
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        assert_eq!((stan::wczytaj(&b).unwrap().usuniete.len(), w_wiadrze(), wa.dane().unwrap().1.unwrap().format), (1, 2, 1));
+
+        // Jedna osoba kasuje na zawsze, a druga w tym czasie przywraca i opisuje.
+        zmien(&a, |s| s.skasuj(&ids));
+        zmien(&b, |s| s.usun(&ids, false));
+        zmien(&b, |s| s.opisz(&ids[0], "Inny", ""));
+        synchronizuj(&b, &wb).unwrap();
+        assert_eq!(kopie(&a), 2); // dopóki spis nie jest w wiadrze, kopie zostają
+        synchronizuj(&a, &wa).unwrap();
+        synchronizuj(&b, &wb).unwrap();
+        // Ponowne dodanie folderu i nowy komputer też go nie przywracają.
+        skanuj(&f, &a, Zgody::default()).unwrap();
+        assert_eq!(kopie(&a), 0);
+        synchronizuj(&a, &wa).unwrap();
+        dolacz_do(&c, &wiadro(&adres)).unwrap();
+        for m in [&a, &b, &c] {
+            let s = stan::wczytaj(m).unwrap();
+            assert_eq!(
+                (s.zdjecia.len(), s.usuniete.len(), s.reczne.len(), s.skasowane.len(), kopie(m)),
+                (2, 0, 0, 1, 0),
+                "{}",
+                m.display()
+            );
+        }
+        assert_eq!((w_wiadrze(), wa.dane().unwrap().1.unwrap().format), (0, 2));
+
+        // Przerwane sprzątanie kończy następna synchronizacja.
+        fs::write(obraz(&b, &ids[0], "zdjecia"), "x").unwrap();
+        pliki.lock().unwrap().insert(format!("zdjecia/{}.jpg", ids[0]), (1, vec![]));
+        synchronizuj(&b, &wb).unwrap();
+        assert_eq!((kopie(&b), w_wiadrze()), (0, 0));
+
+        // Zdjęcia z mapy, a nie z kosza, nie da się skasować od razu.
+        let dwa = [id(&a, "A/2.png")];
+        zmien(&a, |s| s.skasuj(&dwa));
+        assert_eq!(stan::wczytaj(&a).unwrap().zdjecia.len(), 2);
+    }
+
+    #[test]
     fn zapisy_w_tym_samym_czasie_nie_gina() {
         let t = Proba::nowa("razem");
         let (adres, _) = serwer();
@@ -676,6 +772,7 @@ mod tests {
         };
         assert!(d("ab12").sprawdz().is_ok());
         assert!(d("../../x").sprawdz().is_err() && d("").sprawdz().is_err());
-        assert!(Dane { format: 2, ..d("ab") }.sprawdz().is_err());
+        assert!(Dane { format: 3, ..d("ab") }.sprawdz().is_err());
+        assert!(Dane { skasowane: ["../x".into()].into(), ..d("ab") }.sprawdz().is_err());
     }
 }

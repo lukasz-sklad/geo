@@ -35,6 +35,19 @@ struct Usun {
     usun: bool,
 }
 
+#[derive(Deserialize)]
+struct Skasuj {
+    ids: Vec<String>,
+}
+
+/// Wśród których zdjęć muszą być zmieniane.
+#[derive(PartialEq)]
+enum Gdzie {
+    Mapa,
+    MapaIKosz,
+    Kosz,
+}
+
 /// Wynik ostatniej synchronizacji, pokazywany w edytorze.
 #[derive(Default, Clone)]
 struct Synchro {
@@ -164,13 +177,14 @@ fn naglowek<'a>(r: &'a Request, n: &'static str) -> Option<&'a str> {
 }
 
 /// Stan czytany za każdym razem, bo w międzyczasie mógł go zmienić `skanuj`.
-fn zmien(e: &Edytor, ids: &[String], z_usunietymi: bool, zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
+fn zmien(e: &Edytor, ids: &[String], gdzie: Gdzie, zmiana: impl FnOnce(&mut Stan)) -> Result<Odpowiedz, String> {
     let mapa = e.mapa;
     let _blokada = stan::zablokuj(mapa)?;
     let mut s = wspolna::stan_do_zmiany(mapa)?;
     // Zdjęcie usunięte na drugim komputerze da się tylko przywrócić; opis albo pozycja przepadłyby bez śladu.
-    let usuniete = if z_usunietymi { &s.usuniete[..] } else { &[] };
-    if !ids.iter().all(|id| s.zdjecia.iter().chain(usuniete).any(|x| &x.id == id)) {
+    let zdjecia = if gdzie == Gdzie::Kosz { &[] } else { &s.zdjecia[..] };
+    let usuniete = if gdzie == Gdzie::Mapa { &[] } else { &s.usuniete[..] };
+    if !ids.iter().all(|id| zdjecia.iter().chain(usuniete).any(|x| &x.id == id)) {
         return Ok((409, "text/plain; charset=utf-8", "Zdjęcia zmieniły się od otwarcia edytora".into()));
     }
     zmiana(&mut s);
@@ -198,7 +212,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
     }
     let sciezka = r.url().split('?').next().unwrap_or("/").to_string();
     match (r.method(), sciezka.as_str()) {
-        (Method::Post, adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/przygotuj" | "/api/wyslij")) => {
+        (Method::Post, adres @ ("/api/pozycje" | "/api/opis" | "/api/usun" | "/api/skasuj" | "/api/przygotuj" | "/api/wyslij")) => {
             if !naglowek(r, "Origin").is_some_and(|o| swoje.iter().any(|s| o == format!("http://{s}"))) {
                 return tekst(403, "Obca strona");
             }
@@ -212,7 +226,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 if o.nazwa.chars().count() > 120 || o.tekst.chars().count() > 2000 {
                     return tekst(400, "Za długa nazwa albo tekst");
                 }
-                return zmien(e, std::slice::from_ref(&o.id), false, |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
+                return zmien(e, std::slice::from_ref(&o.id), Gdzie::Mapa, |s| s.opisz(&o.id, &o.nazwa, &o.tekst));
             }
             if adres == "/api/przygotuj" {
                 return Ok((200, "application/json", serde_json::to_vec(&wysylka::przygotuj(mapa)?).map_err(|e| e.to_string())?));
@@ -223,7 +237,16 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
             }
             if adres == "/api/usun" {
                 let Ok(u) = serde_json::from_slice::<Usun>(&t) else { return tekst(400, "Złe dane") };
-                return zmien(e, &u.ids, true, |s| s.usun(&u.ids, u.usun));
+                return zmien(e, &u.ids, Gdzie::MapaIKosz, |s| s.usun(&u.ids, u.usun));
+            }
+            if adres == "/api/skasuj" {
+                let Ok(k) = serde_json::from_slice::<Skasuj>(&t) else { return tekst(400, "Złe dane") };
+                let o = zmien(e, &k.ids, Gdzie::Kosz, |s| s.skasuj(&k.ids))?;
+                // Kopie ze wspólnej mapy kasuje synchronizacja, bo najpierw muszą zniknąć ze spisu w internecie.
+                if o.0 == 200 && e.budzik.is_none() {
+                    k.ids.iter().try_for_each(|id| crate::skan::skasuj_obrazy(mapa, id))?;
+                }
+                return Ok(o);
             }
             let Ok(z) = serde_json::from_slice::<Zmiana>(&t) else { return tekst(400, "Złe dane") };
             let punkt = match (z.lat, z.lng) {
@@ -231,7 +254,7 @@ fn obsluz(e: &Edytor, r: &mut Request) -> Result<Odpowiedz, String> {
                 (Some(a), Some(b)) if Punkt::poprawny(a, b).is_some() => Punkt::poprawny(a, b),
                 _ => return tekst(400, "Złe współrzędne"),
             };
-            zmien(e, &z.ids, false, |s| s.ustaw(&z.ids, punkt))
+            zmien(e, &z.ids, Gdzie::Mapa, |s| s.ustaw(&z.ids, punkt))
         }
         (Method::Get, "/dane.js") => {
             // Numer zmian przed danymi: zmiana w trakcie da najwyżej zbędne odświeżenie, a nie przeoczenie.

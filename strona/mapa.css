@@ -22,13 +22,16 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 .kosz { flex: none; margin: 0 -6px; padding: 6px; border-radius: 6px; color: var(--cichy); line-height: 0; }
 .wiersz .kosz svg { width: 18px; height: 18px; }
 .kosz:hover { background: #2c2c2c; color: #ffb4a9; }
-.usuniety { justify-content: space-between; margin-top: 8px; }
-.usuniety h3 { margin: 0; font-size: .9375rem; overflow-wrap: anywhere; }
-.usuniety button { flex: none; font-size: .875rem; padding: 4px 10px; }
+.usuniety { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.usuniety h3 { flex: 1 0 100%; margin: 0; font-size: .9375rem; overflow-wrap: anywhere; }
+.usuniety button { flex: none; font-size: .8125rem; padding: 5px 7px; }
 .rozwin:hover { background: #2c2c2c; }
 .siatka, #do-ustawienia { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px 0; }
 .mini { padding: 0; border-radius: 6px; overflow: hidden; aspect-ratio: 1; border: 3px solid transparent; }
 .mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.w-koszu { position: relative; display: grid; }
+.skasuj { position: absolute; top: 3px; right: 3px; width: 28px; height: 28px; border-radius: 0 4px 0 8px; background: #000c; font-size: 1.25rem; line-height: 1; }
+.skasuj:hover { background: #b3261e; }
 .mini[aria-pressed="true"] { border-color: var(--akcent); }
 #do-ustawienia h3 { grid-column: 1 / -1; font-size: .9375rem; margin: 8px 0 0; overflow-wrap: anywhere; }
 #bez-pozycji { border-top: 1px solid var(--linia); padding-top: 12px; }

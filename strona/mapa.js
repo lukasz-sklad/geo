@@ -388,14 +388,23 @@ async function zapisz(zdjecia, punkt) {
 }
 
 /** Usuwa z mapy albo przywraca. Pliki na dysku zostają. */
-async function usun(ids, usun) {
+const usun = (ids, usun) => zmienKosz("api/usun", { ids, usun }, usun ? "usunąć" : "przywrócić");
+
+/** Kasuje zdjęcia z kosza razem z opisem i kopiami. Oryginały na dysku zostają. */
+function skasuj(ids, co) {
+  const pytanie = `Usunąć na zawsze ${co}? Nie da się tego cofnąć, także przez ponowne dodanie folderu. Oryginalne pliki na dysku zostaną.`;
+  if (confirm(pytanie)) zmienKosz("api/skasuj", { ids }, "usunąć na zawsze");
+}
+
+async function zmienKosz(adres, tresc, czynnosc) {
+  const { ids, usun } = tresc;
   try {
     await kolejkaOpisow; // opis wpisany tuż przed kliknięciem ma się jeszcze zapisać
     if (D.zdjecia.some((z) => z.szkic && ids.includes(z.id))) throw new Error("jest niezapisany opis. Zapisz go ponownie");
-    const o = await fetch("api/usun", {
+    const o = await fetch(adres, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids, usun }),
+      body: JSON.stringify(tresc),
     });
     if (!o.ok && o.status !== 409) throw new Error(await o.text());
     if (o.status === 409) {
@@ -413,7 +422,7 @@ async function usun(ids, usun) {
     }
     przeladuj();
   } catch (e) {
-    komunikat(`Nie udało się ${usun ? "usunąć" : "przywrócić"} ${ids.length > 1 ? "zdjęć" : "zdjęcia"}: ${e.message}`);
+    komunikat(`Nie udało się ${czynnosc} ${ids.length > 1 ? "zdjęć" : "zdjęcia"}: ${e.message}`);
   }
 }
 
@@ -451,9 +460,18 @@ function rysujPowtorkiIUsuniete() {
       const b = el("button", { type: "button", className: "przycisk", textContent: "Przywróć folder" });
       b.setAttribute("aria-label", `Przywróć na mapę cały folder ${nazwa}`);
       b.addEventListener("click", () => usun(zdjecia.map((z) => z.id), false));
+      const k = el("button", { type: "button", className: "przycisk", textContent: "Usuń na zawsze" });
+      k.setAttribute("aria-label", `Usuń na zawsze folder ${nazwa}`);
+      k.addEventListener("click", () => skasuj(zdjecia.map((z) => z.id), `folder „${nazwa}” (zdjęć: ${zdjecia.length})`));
+      const wKoszu = (z) => {
+        const x = el("button", { type: "button", className: "skasuj", title: "Usuń na zawsze", textContent: "×" });
+        x.setAttribute("aria-label", `Usuń na zawsze zdjęcie ${z.nazwa}`);
+        x.addEventListener("click", () => skasuj([z.id], `zdjęcie ${z.nazwa}`));
+        return el("div", { className: "w-koszu" }, opisana(z, () => usun([z.id], false)), x);
+      };
       return [
-        el("div", { className: "wiersz usuniety" }, el("h3", { textContent: `${nazwa} (${zdjecia.length})` }), b),
-        el("div", { className: "siatka" }, ...wlasne.map((z) => opisana(z, () => usun([z.id], false)))),
+        el("div", { className: "usuniety" }, el("h3", { textContent: `${nazwa} (${zdjecia.length})` }), b, k),
+        el("div", { className: "siatka" }, ...wlasne.map(wKoszu)),
       ];
     }),
   );
