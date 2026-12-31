@@ -31,6 +31,7 @@ Do skanuj można dodać na końcu:
   --wyczysc       folder zdjęć jest pusty i mapa też ma być pusta
 
 Folder zdjęć: każdy podfolder to kategoria, foldery w nim to podkategorie.
+Zdjęcia leżące wprost w wybranym folderze dostają kategorię z jego nazwy.
 Na serwer wysyłasz tylko <folder-mapy>/strona.";
 
 const PORT: u16 = 47400;

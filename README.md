@@ -1,6 +1,7 @@
 # geo-mapa
 
-Mapa Google ze zdjęć w folderach. Folder to kategoria, folder w nim to podkategoria. Oryginały są tylko czytane.
+Mapa Google ze zdjęć w folderach. Folder to kategoria, folder w nim to podkategoria, a zdjęcia
+leżące wprost w wybranym folderze dostają kategorię z jego nazwy. Oryginały są tylko czytane.
 
 ```sh
 cargo build --release

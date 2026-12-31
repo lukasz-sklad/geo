@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::skan::jest_plik;
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct Punkt {
     pub lat: f64,
@@ -171,7 +173,9 @@ impl Stan {
                 x.odcisk = x.odcisk.or(z.odcisk);
                 // Kategorię zmienia tylko przeniesienie pliku tam, skąd zdjęcie trafiło na mapę.
                 let stad = to_samo_zrodlo && self.tutaj.get(&x.sciezka).is_some_and(|l| l.id == z.id);
-                if x.sciezka != z.sciezka && stad && !zrodlo.join(&x.sciezka).exists() {
+                // Do v2027.5 zdjęcia leżące wprost w wybranym folderze trafiały do „Bez kategorii”.
+                let bez_folderu = !x.sciezka.contains('/');
+                if x.sciezka != z.sciezka && (bez_folderu || stad && !jest_plik(zrodlo, &x.sciezka)) {
                     *x = Zdjecie { odcisk: x.odcisk, ..z };
                 }
             } else {
@@ -347,6 +351,23 @@ mod tests {
         // Pliki sprzed dodania nazwy i tekstu wczytują się bez zmian.
         let stary: Reczna = serde_json::from_str(r#"{"id":"1","sciezka":"a","czas":null,"punkt":{"lat":1.0,"lng":2.0}}"#).unwrap();
         assert_eq!((stary.punkt, stary.nazwa), (Punkt::poprawny(1.0, 2.0), String::new()));
+    }
+
+    #[test]
+    fn zdjecie_bez_folderu_dostaje_go_przy_ponownym_dodaniu() {
+        let p = Punkt::poprawny(52.0, 21.0);
+        let mut s = Stan { zdjecia: vec![z("1", "a.jpg", "t")], ..Default::default() };
+        s.ustaw(&["1".into()], p);
+        s.opisz("1", "Ławka", "opis");
+        // Także z innego folderu niż poprzednio, np. wyższego.
+        s.zrodlo = Some("/inny".into());
+        assert_eq!(s.doloz(Path::new("/lukasz"), vec![z("1", "lukasz/a.jpg", "t")]), (0, 0));
+        s.odswiez_reczne();
+        let x = s.zdjecia[0].clone();
+        assert_eq!((x.sciezka.as_str(), s.pozycja(&x), s.nazwa(&x), s.tekst(&x)), ("lukasz/a.jpg", p, "Ławka", "opis"));
+        // Zdjęcie, które ma już folder, zostaje w nim.
+        s.doloz(Path::new("/drugi"), vec![z("1", "drugi/a.jpg", "t")]);
+        assert_eq!(s.zdjecia[0].sciezka, "lukasz/a.jpg");
     }
 
     #[test]
